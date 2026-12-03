@@ -19,7 +19,7 @@ ARM64 = {
 offline = '--offline' in sys.argv[2:]
 with zipfile.ZipFile(Path(sys.argv[1])) as apk:
     pin = 'res/raw/ytdlp'
-    if offline and pin not in apk.namelist():
+    if pin not in apk.namelist():
         # aapt2 may shorten the in-ZIP resource path in release APKs.
         resources = [member.filename for member in apk.infolist()
                      if member.filename.startswith('res/') and member.file_size == P19_BYTES]

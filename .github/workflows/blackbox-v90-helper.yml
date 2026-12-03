@@ -102,10 +102,15 @@ jobs:
             echo '::error::The release candidate APK signature did not verify.'
             exit 1
           fi
-          if ! python3 .github/ci/verify_blackbox_v90_helper.py "$candidate"; then
-            echo '::error::The release candidate APK did not pass bundled-helper byte verification.'
+          verify_log="$RUNNER_TEMP/release-apk-verification.log"
+          if ! python3 .github/ci/verify_blackbox_v90_helper.py "$candidate" > "$verify_log" 2>&1; then
+            cat "$verify_log"
+            message=$(tail -c 1800 "$verify_log")
+            if [ -z "$message" ]; then message='No verifier diagnostic was produced.'; fi
+            printf '::error::Release candidate APK verification failed: %s\n' "${message//$'\n'/' / '}"
             exit 1
           fi
+          cat "$verify_log"
           "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$candidate" > "$RUNNER_TEMP/release-badging.txt"
           if ! grep -q "^package: name='com.blackboxstream.mobile' versionCode='13' versionName='1.4.8'" "$RUNNER_TEMP/release-badging.txt"; then
             cat "$RUNNER_TEMP/release-badging.txt"
