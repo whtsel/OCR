@@ -84,10 +84,17 @@ jobs:
             echo '::error::Gradle completed but did not produce app-release-unsigned.apk.'
             exit 1
           fi
+          candidate_keystore="$RUNNER_TEMP/ci-debug.keystore"
+          if ! keytool -genkeypair -noprompt -keystore "$candidate_keystore" -storetype JKS \
+            -storepass android -keypass android -alias androiddebugkey \
+            -dname 'CN=Android Debug,O=Android,C=US' -keyalg RSA -keysize 2048 -validity 10000; then
+            echo '::error::Could not create an ephemeral CI signing key for the release candidate.'
+            exit 1
+          fi
           if ! "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
-            --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey \
+            --ks "$candidate_keystore" --ks-key-alias androiddebugkey \
             --ks-pass pass:android --key-pass pass:android --out "$candidate" "$unsigned"; then
-            echo '::error::Could not sign the release APK with the runner debug key.'
+            echo '::error::Could not sign the release APK with the ephemeral CI key.'
             exit 1
           fi
           if ! "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$candidate"; then
