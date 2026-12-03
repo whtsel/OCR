@@ -70,7 +70,8 @@ jobs:
         if: ${{ inputs.assemble_release_candidate }}
         run: |
           log="$RUNNER_TEMP/release-candidate-build.log"
-          if ! (cd android && gradle :app:assembleDebug :app:assembleRelease --no-daemon --console=plain \
+          if ! (cd android && gradle :app:assembleRelease --no-daemon --console=plain \
+            --max-workers=2 -Dorg.gradle.jvmargs='-Xmx4g -XX:MaxMetaspaceSize=1g' \
             -PbbxMusicHelper=true -PbbxHelperAbi=arm64-v8a) > "$log" 2>&1; then
             tail -100 "$log"
             message=$(grep -A6 -E 'error:|What went wrong:|^e: |BUILD FAILED' "$log" | head -c 2700 || true)
