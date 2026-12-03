@@ -20,8 +20,14 @@ import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import org.json.JSONArray;
 import org.json.JSONException;
+import org.json.JSONObject;
 
 /** The tested upstream Android 0.18.1 runtime and the pinned zipapp; no web bridge or account state. */
 final class BundledMusicRuntime implements PreparedMusic.Runtime {
@@ -33,7 +39,7 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
     private final File root, nativeDir, script;
     private final AtomicFile sourceHints;
     private boolean ready;
-    private String companion;
+    private String companion, searchCompanion;
 
     BundledMusicRuntime(Context app) { this(app, false); }
 
@@ -47,6 +53,65 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
     }
 
     @Override public void warm() throws Exception { start(); }
+
+    @Override public JSONArray searchSongs(String query) throws IOException {
+        String text = query == null ? "" : query.trim();
+        if (text.length() < 2 || text.length() > 130) return new JSONArray();
+        try { start(); }
+        catch (Exception | LinkageError failed) { throw new IOException("The bundled Music search could not start.", failed); }
+        File scratch = new File(root, "music-search-" + UUID.randomUUID());
+        if (!scratch.mkdirs() && !scratch.isDirectory()) throw new IOException("Music search storage is unavailable.");
+        PreparedMusic.Control control = new PreparedMusic.Control();
+        FutureTask<String> task = new FutureTask<>(() -> execute(control, scratch, true, null, null,
+                searchCompanion, 1, text, "--socket-timeout", "12", "--retries", "0",
+                "--extractor-retries", "0", "--fragment-retries", "0", "--quiet", "--no-warnings"));
+        Thread worker = new Thread(task, "music-search-helper");
+        worker.setDaemon(true);
+        worker.start();
+        try {
+            return searchResults(task.get(27, TimeUnit.SECONDS));
+        } catch (TimeoutException timedOut) {
+            control.cancel(); task.cancel(true); worker.interrupt();
+            joinSearch(worker);
+            throw new IOException("Music search took too long. Try again.");
+        } catch (InterruptedException interrupted) {
+            control.cancel(); task.cancel(true); worker.interrupt();
+            Thread.currentThread().interrupt();
+            throw new IOException("Music search was cancelled.", interrupted);
+        } catch (ExecutionException failed) {
+            Throwable cause = failed.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            throw new IOException("The Music provider search failed.", cause);
+        } finally {
+            control.cancel();
+            joinSearch(worker);
+            deleteSearchScratch(scratch);
+        }
+    }
+
+    private static JSONArray searchResults(String output) throws IOException {
+        for (String line : output.split("\\n")) if (line.startsWith("BBX_MUSIC_SEARCH:")) {
+            try {
+                JSONArray rows = new JSONObject(line.substring("BBX_MUSIC_SEARCH:".length())).optJSONArray("results");
+                return rows == null ? new JSONArray() : rows;
+            } catch (JSONException invalid) { throw new IOException("The Music provider returned invalid search data.", invalid); }
+        }
+        throw new IOException("The Music provider returned no song results.");
+    }
+
+    private static void joinSearch(Thread worker) {
+        if (worker == Thread.currentThread()) return;
+        try { worker.join(1000); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+    }
+
+    private static void deleteSearchScratch(File scratch) {
+        File[] children = scratch.listFiles();
+        if (children != null) for (File child : children) {
+            if (child.isDirectory()) deleteSearchScratch(child); else child.delete();
+        }
+        scratch.delete();
+    }
 
     private synchronized void start() throws Exception {
         if (ready) return;
@@ -67,8 +132,11 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
             } finally { tmp.delete(); }
         }
         try (InputStream in = app.getResources().openRawResource(R.raw.catalogue_music)) {
-            // One small packaged Python program; keep the same bound in the diagnostic assembler.
+            // Keep the resolver under the byte-pinned loader bound used by the diagnostic assembler.
             companion = new String(TorrentMeta.slurp(in, 24 * 1024), StandardCharsets.UTF_8);
+        }
+        try (InputStream in = app.getResources().openRawResource(R.raw.music_search)) {
+            searchCompanion = new String(TorrentMeta.slurp(in, 16 * 1024), StandardCharsets.UTF_8);
         }
         ready = true;
         Log.i("BlackBoxMusic", "Packaged v90 helper ready; pin verified");
@@ -261,6 +329,13 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
 
     private String execute(PreparedMusic.Control control, File scratch, boolean discover,
             OfflineMusicLibrary.Progress progress, String offlineSource, String... args) throws Exception {
+        return execute(control, scratch, discover, progress, offlineSource, discover ? companion : null,
+                discover ? 6 : 0, args);
+    }
+
+    private String execute(PreparedMusic.Control control, File scratch, boolean discover,
+            OfflineMusicLibrary.Progress progress, String offlineSource, String inline, int positional,
+            String... args) throws Exception {
         long initAt = SystemClock.elapsedRealtime();
         try { start(); }
         catch (Exception | LinkageError failed) {
@@ -272,9 +347,8 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         File python = new File(root, "packages/python/usr"), ffmpeg = new File(root, "packages/ffmpeg/usr");
         ArrayList<String> command = new ArrayList<>();
         command.add(new File(nativeDir, "libpython.so").getAbsolutePath());
-        if (discover) command.addAll(Arrays.asList("-c", companion));
+        if (discover) command.addAll(Arrays.asList("-c", inline));
         command.add(script.getAbsolutePath());
-        int positional = discover ? 6 : 0;
         command.addAll(Arrays.asList(args).subList(0, positional));
         command.addAll(Arrays.asList("--ignore-config", "--no-update", "--no-cache-dir", "--no-plugin-dirs",
                 "--no-remote-components", "--js-runtimes", "quickjs:" + new File(nativeDir, "libqjs.so").getAbsolutePath(),

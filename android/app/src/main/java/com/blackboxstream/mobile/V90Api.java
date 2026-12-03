@@ -118,6 +118,12 @@ final class V90Api {
                 return select(parts[3], Integer.parseInt(parts[5]), selection.optString("job"), selection.optString("title"));
             }
             if (get && path.equals("/api/mobile/library")) return library();
+            if (get && path.equals("/api/mobile/music-search")) {
+                String query = V90Online.searchText(param(uri, "q", ""));
+                if (query.length() < 2) return ok(new JSONObject().put("results", new JSONArray()));
+                if (music == null) return fail(501, "Provider Music search needs the bundled helper.");
+                return ok(new JSONObject().put("results", music.searchSongs(query)));
+            }
             if (music == null && path.startsWith("/api/mobile/music-helper")) return fail(404, "Music uses the offline download queue in this build.");
             if (get && path.equals("/api/mobile/music-helper")) return ok(music.state());
             if (get && path.equals("/api/mobile/music-helper/await"))

@@ -37,8 +37,9 @@
     if (!track.title || !track.artist || !track.album || [track.title,track.artist,track.album].some(s => s.length > 240)
         || !Number.isInteger(track.seconds) || track.seconds <= 0 || track.seconds > 1800) return null;
     const a = norm(track.artist), t = norm(track.title), album = norm(track.album);
-    track.source = pinned.find(p => p.artist === a && p.title === t && p.albums.includes(album)
-      && Math.abs(p.seconds - track.seconds) <= 3)?.id || '';
+    const selected = window.bbxAndroidMusicSearch?.selectedProviderId(item) || '';
+    track.source = selected || pinned.find(p => p.artist === a && p.title === t && p.albums.includes(album)
+        && Math.abs(p.seconds - track.seconds) <= 3)?.id || '';
     return track;
   }
 
@@ -134,14 +135,145 @@
   musicQueueItemFromDownload = row => ({...originalQueueItem(row), _preparedRecording:row._preparedRecording});
   const originalSessionItem = musicSessionItem;
   musicSessionItem = item => item && {...originalSessionItem(item), id:item.id, album:item.album,
-    catalogTrackId:item.catalogTrackId, explicit:item.explicit, _preparedRecording:item._preparedRecording};
+    catalogTrackId:item.catalogTrackId, explicit:item.explicit, provider:item.provider, sourceId:item.sourceId,
+    _preparedRecording:item._preparedRecording};
+
+  const androidMusicSearchCache = new Map();
+  const androidMusicSearchErrors = new Map();
+  const androidMusicSearchCacheMs = 5 * 60_000;
+  function rememberAndroidMusicSearch(key, rows) {
+    const copy = (Array.isArray(rows) ? rows : []).slice(0, 30).map(row => ({...row}));
+    androidMusicSearchErrors.delete(key);
+    androidMusicSearchCache.set(key, {at:Date.now(), rows:copy});
+    while (androidMusicSearchCache.size > 48) androidMusicSearchCache.delete(androidMusicSearchCache.keys().next().value);
+    return copy.map(row => ({...row}));
+  }
 
   getCachedMusicSearchResults = async query => {
     const text = String(query || '').trim().slice(0,130);
-    const originals = window.bbxMusicSearchV76?.search(text, {limit:30}).songs?.map(row => row.track) || [];
-    if (originals.length || text.length < 2) return originals;
-    const {results} = await window.bbxAndroidRequest(`/api/mobile/music?q=${encodeURIComponent(text)}`);
-    return results;
+    const search = window.bbxAndroidMusicSearch;
+    if (text.length < 2) return [];
+    if (!search) {
+      const originals = window.bbxMusicSearchV76?.search(text, {limit:30}).songs?.map(row => row.track) || [];
+      if (originals.length) return originals;
+      const {results} = await window.bbxAndroidRequest(`/api/mobile/music?q=${encodeURIComponent(text)}`);
+      return results;
+    }
+
+    const key = search.normalize(text);
+    const failed = androidMusicSearchErrors.get(key);
+    if (failed && Date.now() - failed.at < 5000) throw failed.error;
+    if (failed) androidMusicSearchErrors.delete(key);
+    const cached = androidMusicSearchCache.get(key);
+    if (cached && Date.now() - cached.at < androidMusicSearchCacheMs) return cached.rows.map(row => ({...row}));
+    const index = window.bbxMusicSearchV76?.search(text, {limit:30}) || null;
+    try {
+      const {results = []} = await window.bbxAndroidRequest(`/api/mobile/music-search?q=${encodeURIComponent(text)}`);
+      const provider = (Array.isArray(results) ? results : []).filter(row => {
+        const seconds = Number(row?.duration) || 0;
+        return search.selectedProviderId(row) && String(row?.title || row?.track || '').trim()
+          && String(row?.artist || '').trim() && String(row?.album || '').trim()
+          && seconds > 0 && seconds <= 1800;
+      });
+      const rankedProvider = search.confidentProviderResults(text, provider, 30)
+        .filter(row => typeof providerSearchScoreV63 !== 'function' || providerSearchScoreV63(row, text) >= 0);
+      if (rankedProvider.length) return rememberAndroidMusicSearch(key, rankedProvider);
+    } catch { /* Fall back to local results and the existing metadata catalogue. */ }
+
+    let artistAlbums = [];
+    const artistKey = typeof musicArtistNorm === 'function' ? musicArtistNorm(text) : key;
+    const artistHit = (index?.artists || []).some(row =>
+      (typeof musicArtistNorm === 'function' ? musicArtistNorm(row?.name) : search.normalize(row?.name)) === artistKey);
+    if (artistHit && typeof loadMusicAlbumCatalogV63 === 'function') {
+      try {
+        const catalogue = await loadMusicAlbumCatalogV63();
+        artistAlbums = catalogue?.artists?.get(artistKey)?.albums || [];
+      } catch { /* Keep the search suggestions and other song matches available. */ }
+    }
+    const typed = search.expandTypedResults(text, index, artistAlbums, 30);
+    const local = typed.rows;
+    if (typed.intent) return rememberAndroidMusicSearch(key, local);
+
+    try {
+      const {results = []} = await window.bbxAndroidRequest(`/api/mobile/music?q=${encodeURIComponent(text)}`);
+      return rememberAndroidMusicSearch(key, search.rank(text, [local, Array.isArray(results) ? results : []], 30));
+    } catch (error) {
+      if (local.length) return rememberAndroidMusicSearch(key, local);
+      androidMusicSearchErrors.set(key, {at:Date.now(), error});
+      while (androidMusicSearchErrors.size > 48) androidMusicSearchErrors.delete(androidMusicSearchErrors.keys().next().value);
+      throw error;
+    }
+  };
+
+  const originalAndroidSearchMusic = searchMusic;
+  let androidMusicSearchSequence = 0, androidMusicSearchRestore = null;
+  searchMusic = async function (query, mode) {
+    const text = String(query || '').trim();
+    const request = ++androidMusicSearchSequence;
+    if (androidMusicSearchRestore) {
+      const cancel = androidMusicSearchRestore;
+      androidMusicSearchRestore = null;
+      cancel();
+    }
+    const search = window.bbxAndroidMusicSearch;
+    if (text.length < 2 || !search) return originalAndroidSearchMusic.call(this, query, mode);
+
+    const pane = byId('musicSearchPane'), rows = byId('musicRows'), clear = byId('musicClear');
+    const message = byId('musicMsg'), meta = byId('musicSearchMeta'), button = byId('musicGo');
+    const buttonText = button?.textContent;
+    if (pane) pane.hidden = false;
+    if (rows) rows.hidden = true;
+    if (clear) clear.hidden = false;
+    musicSearchSkeleton();
+    if (message) message.textContent = 'Searching YouTube Music Songs…';
+    if (meta) meta.textContent = 'Checking the provider before local matches';
+    if (button) { button.disabled = true; button.textContent = 'Searching…'; setMusicElementLoading(button, true, 'Searching'); }
+    const current = () => request === androidMusicSearchSequence
+      && (!byId('musicQuery') || search.normalize(byId('musicQuery').value) === search.normalize(text));
+    const restoreButton = () => {
+      if (!button) return;
+      setMusicElementLoading(button, false);
+      button.disabled = false;
+      button.textContent = buttonText || 'Search';
+    };
+    androidMusicSearchRestore = restoreButton;
+    let delegated = false;
+    try {
+      const rows = await getCachedMusicSearchResults(text);
+      if (!current()) return;
+      const provider = rows.filter(row => row?.provider === 'youtube_music' && search.selectedProviderId(row))
+        .filter(row => typeof providerSearchScoreV63 !== 'function' || providerSearchScoreV63(row, text) >= 0);
+      if (provider.length) {
+        const genre = inferSearchGenre(text, provider);
+        const results = search.rank(text, [provider], 30).map(row => ({...row, genre:inferMusicGenre(row, '') || genre}));
+        const grid = byId('musicTorrGrid');
+        if (grid) grid.className = 'music-results-v47';
+        renderMusicSearchResults(results, 'audio', genre);
+        if (grid) {
+          const note = el('div', 'music-provider-note-v63');
+          note.innerHTML = '<strong>YouTube Music Songs</strong><span>Provider matches are shown first; selected source IDs are kept for playback.</span>';
+          grid.prepend(note);
+        }
+        if (meta) meta.textContent = `${results.length} YouTube Music Songs match${results.length === 1 ? '' : 'es'}`;
+        if (message) message.textContent = 'Provider results ready · each selected song keeps its source ID';
+        return results;
+      }
+      delegated = true;
+      if (androidMusicSearchRestore === restoreButton) androidMusicSearchRestore = null;
+      restoreButton();
+      return await originalAndroidSearchMusic.call(this, query, mode);
+    } catch {
+      if (!current()) return;
+      delegated = true;
+      if (androidMusicSearchRestore === restoreButton) androidMusicSearchRestore = null;
+      restoreButton();
+      return await originalAndroidSearchMusic.call(this, query, mode);
+    } finally {
+      if (androidMusicSearchRestore === restoreButton) {
+        androidMusicSearchRestore = null;
+        if (!delegated && request === androidMusicSearchSequence) restoreButton();
+      }
+    }
   };
 
   let session = null, sequence = 0, requestId = 0, lastSnapshot = 0;

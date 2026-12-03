@@ -46,7 +46,7 @@ public final class V90Activity extends Activity {
             + "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; "
             + "frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'";
     private static final Set<String> ART_HOSTS = new HashSet<>(Arrays.asList("image.tmdb.org", "i.ytimg.com", "img.youtube.com", "cdn-images.dzcdn.net", "is1-ssl.mzstatic.com"));
-    private static final Set<String> MOBILE_ASSETS = new HashSet<>(Arrays.asList("android-api.js", "android-port.js", "android-catalogue.js", "android-music.js", "android-v90.css"));
+    private static final Set<String> MOBILE_ASSETS = new HashSet<>(Arrays.asList("android-api.js", "android-port.js", "android-catalogue.js", "android-music-search.js", "android-music.js", "android-v90.css"));
     private static final Set<String> OFFLINE_ASSETS = new HashSet<>(Arrays.asList("offline-find.js", "offline-music.js", "offline-music.css", "espresso.svg", "kwaku.svg", "mix.svg", "icon.svg"));
     private static final Pattern PLAYING_AUDIO = Pattern.compile("/playing-audio/([a-f0-9]{64})/([a-f0-9]{32})\\.m4a");
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -314,7 +314,7 @@ public final class V90Activity extends Activity {
                 .replaceAll("<script src=\"/(?:fast-source-v74|play-anyway-v74|local-share-v70|ads-v88|source-votes-v74|vote-gate-v75|votes-sync-v74|privacy-panel-v86|anime-media-v74)\\.js[^\"]*\"></script>", "")
                 .replace("</body>", "<script src=\"/android-port.js\"></script>\n<script src=\"/android-catalogue.js\"></script>\n"
                         + (offlineMusic ? "<script src=\"/offline-music/offline-find.js\"></script>\n<script src=\"/offline-music/offline-music.js\"></script>"
-                                : "<script src=\"/android-music.js\"></script>") + "\n</body>");
+                                : "<script src=\"/android-music-search.js\"></script>\n<script src=\"/android-music.js\"></script>") + "\n</body>");
         if (offlineMusic) {
             String panels = new String(TorrentMeta.slurp(getAssets().open("v90-offline/music-panels.html"), 24 * 1024), StandardCharsets.UTF_8);
             // The original Find shelves and discovery scripts remain unchanged on disk.

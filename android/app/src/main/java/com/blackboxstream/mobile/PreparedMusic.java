@@ -86,6 +86,7 @@ final class PreparedMusic implements AutoCloseable {
 
     interface Runtime {
         default void warm() throws Exception { }
+        default JSONArray searchSongs(String query) throws IOException { return new JSONArray(); }
         Result fetch(Track track, File scratch, Control control) throws Exception;
         default void rememberSource(Track track, String providerId) { }
     }
@@ -187,6 +188,15 @@ final class PreparedMusic implements AutoCloseable {
                 synchronized (this) { warming = false; }
             }
         });
+    }
+
+    JSONArray searchSongs(String query) throws IOException {
+        Runtime current;
+        synchronized (this) {
+            if (closed) throw new IOException("The Music helper is closing.");
+            current = runtime;
+        }
+        return current == null ? new JSONArray() : current.searchSongs(query);
     }
 
     synchronized void networkChanged() {

@@ -14,6 +14,10 @@ on:
         description: Test only the verified album ID for stupid song in the v90 player, with no candidate upload
         type: boolean
         default: false
+      assemble_release_candidate:
+        description: Build an installable ARM64 release-variant candidate signed with the CI debug key
+        type: boolean
+        default: false
   push:
     branches: ['arena/**']
     paths:
@@ -26,6 +30,8 @@ on:
       - 'android/app/src/androidTest/**'
       - 'android/tests/run_device.sh'
       - 'android/tests/test_catalogue_music.py'
+      - 'android/tests/test_music_search.py'
+      - 'android/tests/test_android_music_search.cjs'
       - 'android/vendor/**'
 permissions:
   contents: read
@@ -55,8 +61,36 @@ jobs:
         run: |
           (cd android/vendor && sha256sum -c ytdlp.sha256)
           (cd android/app/src/main/assets/v90 && sha256sum -c ../../../../../V90-ASSETS.sha256)
+          node --check android/app/src/main/assets/v90-mobile/android-music-search.js
           node --check android/app/src/main/assets/v90-mobile/android-music.js
+          node --test android/tests/test_android_music_search.cjs
           python3 -B android/tests/test_catalogue_music.py
+          python3 -B android/tests/test_music_search.py
+      - name: Assemble and sign the regular ARM64 release-variant candidate
+        if: ${{ inputs.assemble_release_candidate }}
+        run: |
+          (cd android && gradle :app:assembleDebug :app:assembleRelease --no-daemon --console=plain \
+            -PbbxMusicHelper=true -PbbxHelperAbi=arm64-v8a)
+          unsigned=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          candidate="$RUNNER_TEMP/BlackBox-v90-Music-ARM64-release-candidate.apk"
+          test -f "$unsigned"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign \
+            --ks "$HOME/.android/debug.keystore" --ks-key-alias androiddebugkey \
+            --ks-pass pass:android --key-pass pass:android --out "$candidate" "$unsigned"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$candidate"
+          python3 .github/ci/verify_blackbox_v90_helper.py "$candidate"
+          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump badging "$candidate" > "$RUNNER_TEMP/release-badging.txt"
+          grep -q "^package: name='com.blackboxstream.mobile' versionCode='13' versionName='1.4.8'" "$RUNNER_TEMP/release-badging.txt"
+          grep -q "^native-code: 'arm64-v8a'$" "$RUNNER_TEMP/release-badging.txt"
+      - name: Retain the regular release-variant candidate (not a public release)
+        if: ${{ inputs.assemble_release_candidate }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: BlackBox-v90-Music-ARM64-release-candidate
+          path: ${{ runner.temp }}/BlackBox-v90-Music-ARM64-release-candidate.apk
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
       - name: Compile the actual v90 app with the helper and verify APK bytes
         if: ${{ !inputs.verify_live_known_album }}
         run: |
