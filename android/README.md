@@ -1,4 +1,4 @@
-# BlackBox Stream v90 for Android
+# Black Box for Android
 
 This build ports the **actual v90 desktop interface**, not the previous Android watch shelf. The 41 original HTML, CSS, and JavaScript assets from the supplied v90 installer are in `app/src/main/assets/v90/`. `V90-ASSETS.sha256` verifies the original bytes. The installer and v88 source archive did not contain editable source for the Windows engines, so the port supplies the same-origin catalogue and source API using Android components. It does not run a Windows executable, expose an HTTP server, or require a PC.
 
@@ -24,7 +24,7 @@ for offline search-adapter and relevance checks.
 
 ## Full v90 Android with offline Music
 
-**BlackBox Stream v90 Offline 1.5.11** resolves new catalogue downloads with an artist/title
+**Black Box** resolves new catalogue downloads with an artist/title
 search instead of built-in recording IDs. The installable ARM64 APK uses
 `com.blackboxstream.mobile.offline.resolve`, so it installs alongside previous versions
 without removing them. It starts with its own Collection.
@@ -153,7 +153,7 @@ this single pass.
 
 ## Earlier Fast Start preview
 
-**BlackBox Music Fast Start (ARM64)** is a side-by-side test build of the full v90 Android port
+**Black Box** is the app name for the helper-enabled ARM64 preview and the full v90 Android port
 (`com.blackboxstream.mobile.music.fast`), not the helper diagnostic. Leave the existing 1.4.6 Music
 app installed: this preview does not replace it or touch its offline library. Its Downloads are
 separate. Android only updates an installed app if the package and signing key match. Use an

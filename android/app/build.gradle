@@ -96,7 +96,7 @@ if (musicHelper) {
             if (preview) {
                 def label = previewRes.get().file('values/strings.xml').asFile
                 label.parentFile.mkdirs()
-                def appName = offlineDownloadTest ? 'BlackBox Stream v90 Download Test 4' : offlineMusic ? 'BlackBox Stream v90 Offline 1.5.11' : fastPreview ? 'BlackBox Music Fast Start' : 'BlackBox Music v90'
+                def appName = 'Black Box'
                 label.text = "<resources><string name=\"app_name\">${appName}</string></resources>"
             }
         }
