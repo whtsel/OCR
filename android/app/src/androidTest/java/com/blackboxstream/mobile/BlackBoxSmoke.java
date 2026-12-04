@@ -245,7 +245,7 @@ public final class BlackBoxSmoke extends Instrumentation {
                     () -> jsTrue(web, "(()=>{const note=document.querySelector('#musicTorrGrid .music-provider-note-v63');"
                             + "const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
                             + "return !!note?.textContent.includes('YouTube Music matches') && cards.some(card=>"
-                            + "/blinding\\\\s+lights/i.test(card.querySelector('.music-result-title-v47')?.textContent||'')"
+                            + "/blinding\\s+lights/i.test(card.querySelector('.music-result-title-v47')?.textContent||'')"
                             + " && !!card.querySelector('[data-mode=audio]'))})()"));
             liveMusicSearchVerified = true;
         } finally { closeScreen(activity); }
