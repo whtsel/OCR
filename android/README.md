@@ -6,13 +6,16 @@ This build ports the **actual v90 desktop interface**, not the previous Android 
 
 The helper-enabled Android search now uses the public `YTMusic.search` API from the MIT-licensed
 [`ytmusicapi`](https://github.com/sigma67/ytmusicapi) project instead of patching yt-dlp's private
-YouTube Music row flattener. It sends the entered query unchanged, requests the Songs filter with
-spelling rewrites disabled, and asks for up to 30 structured song results. The adapter maps each
-returned song's provider ID, title, credited artists, album, duration, and artwork into the app's
-existing result format. Android still rejects incomplete/invalid rows, ranks against title and
-artist (not album text), and only uses the packaged catalogue as a fallback when no confident
-provider match exists. This replaces the parsing seam, not YouTube Music itself; live provider
-ranking and availability still need a connected-device check.
+YouTube Music row flattener. It sends the entered query unchanged, requests the Songs filter, leaves YouTube Music's normal
+spelling correction enabled, and asks for up to 30 structured results. The adapter requires a valid
+provider ID, title, and credited artist; album, duration, and artwork are optional metadata. Android
+ranks the provider's results against title and artist but does not erase a provider hit just because
+a typo or spelling correction defeats a strict local matcher. The packaged catalogue is used only
+when the provider returns no usable song rows. This is meant to behave like ordinary song-or-artist
+search, while keeping the original YouTube Music ID attached for playback. Live provider results
+still depend on network availability; the `BlackBox v90 Music helper preview` workflow has an
+optional `verify_live_search` run that exercises the actual Android search bar for both an artist
+and a song.
 
 The bundled pure-Python runtime and dependency versions are pinned in `vendor/ytmusicapi-runtime.lock`;
 package licenses are listed in `vendor/ytmusicapi-runtime.NOTICES.md`. Run

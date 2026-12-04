@@ -6,6 +6,10 @@ on:
         description: Require cold live playback and offline replay in the v90 player (separate from fixtures)
         type: boolean
         default: false
+      verify_live_search:
+        description: Search YouTube Music for a song and an artist through the actual Android search bar
+        type: boolean
+        default: false
       verify_live_unpinned:
         description: Require a single unpinned v90 card to resolve, play, seek and replay offline
         type: boolean
@@ -42,7 +46,7 @@ jobs:
   assemble:
     runs-on: ubuntu-24.04
     # Each cold recording has its own bounded preparation window.
-    timeout-minutes: ${{ inputs.verify_live_music && 40 || 22 }}
+    timeout-minutes: ${{ inputs.verify_live_music && 40 || inputs.verify_live_search && 30 || 22 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -179,6 +183,9 @@ jobs:
             adb shell wm size 720x1560
             adb shell wm density 320
             BBX_TEST_PACKAGE=com.blackboxstream.mobile.music.fast BBX_VERIFY_HELPER_FIXTURE=1 bash android/tests/run_device.sh
+            if [[ "${{ inputs.verify_live_search }}" == "true" ]]; then
+              BBX_TEST_PACKAGE=com.blackboxstream.mobile.music.fast BBX_VERIFY_MUSIC_SEARCH_ONLY=1 bash android/tests/run_device.sh
+            fi
       - name: Retain the fixture-checked candidate (not a live playback pass)
         if: ${{ !inputs.verify_live_known_album }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

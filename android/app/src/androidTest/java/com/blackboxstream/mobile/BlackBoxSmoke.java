@@ -45,7 +45,7 @@ import org.json.JSONObject;
 public final class BlackBoxSmoke extends Instrumentation {
     private PlaybackService engine;
     private int checks;
-    private boolean publicMediaVerified, originalMusicVerified, unpinnedMusicVerified, knownAlbumVerified;
+    private boolean publicMediaVerified, originalMusicVerified, unpinnedMusicVerified, knownAlbumVerified, liveMusicSearchVerified;
 
     private static boolean musicPreview(Context app) {
         String id = app.getPackageName();
@@ -67,6 +67,7 @@ public final class BlackBoxSmoke extends Instrumentation {
         Bundle result = new Bundle();
         try {
             if (fixtures != null && "yes".equals(fixtures.getString("helper_fixture"))) verifyHelperFixtures();
+            else if (fixtures != null && "yes".equals(fixtures.getString("music_search_only"))) verifyLiveMusicSearch();
             else if (fixtures != null && "yes".equals(fixtures.getString("music_only")))
                 verifyMusicCandidate("yes".equals(fixtures.getString("unpinned_only")), "yes".equals(fixtures.getString("known_album_only")));
             else if (fixtures != null && "yes".equals(fixtures.getString("public_only"))) verifyCandidate();
@@ -76,7 +77,8 @@ public final class BlackBoxSmoke extends Instrumentation {
                     + (publicMediaVerified ? "PASS Android imported media: Sintel and The Dull Sword matched public files and both played with networking off\n" : "")
                     + (originalMusicVerified ? "PASS Original v90 Music: five cold full recordings advanced and sought in the original player, with offline replay after reopening\n" : "")
                     + (unpinnedMusicVerified ? "PASS Original v90 Music: unpinned card discovered a full recording, sought, and replayed offline after reopening\n" : "")
-                    + (knownAlbumVerified ? "PASS Original v90 Music: known album ID played, sought, and replayed offline after reopening\n" : ""));
+                    + (knownAlbumVerified ? "PASS Original v90 Music: known album ID played, sought, and replayed offline after reopening\n" : "")
+                    + (liveMusicSearchVerified ? "PASS Android Music search: artist and song queries returned YouTube Music results\n" : ""));
             finish(Activity.RESULT_OK, result);
         } catch (Throwable bad) {
             result.putString("stream", "\nFAIL BlackBox Android smoke: " + android.util.Log.getStackTraceString(bad) + "\n");
@@ -216,6 +218,37 @@ public final class BlackBoxSmoke extends Instrumentation {
                     "JSON.stringify({view:state.view,genres:document.querySelectorAll('#musicGenreChips button').length,"
                             + "hidden:document.querySelector('#viewMusic').hidden,engine:document.querySelector('#engineDot').className})"), failed);
         }
+    }
+
+    /** Uses the actual Android Music search input, bridge, Python runtime and YouTube Music provider. */
+    private void verifyLiveMusicSearch() throws Exception {
+        assertPass("Live search runs only in the helper-enabled preview APK", musicPreview(getTargetContext()));
+        Activity activity = launch(V90Activity.class, null);
+        try {
+            WebView web = ui(() -> findWeb(activity.getWindow().getDecorView()));
+            await("The v90 page is ready for an online Music search", 20000, () -> jsTrue(web, V90_READY));
+            openMusicTab(web);
+
+            js(web, "document.querySelector('#musicQuery').value='Taylor Swift'");
+            tapWeb(web, "#musicGo");
+            await("Searching an artist returns playable YouTube Music songs credited to that artist", 40000,
+                    () -> jsTrue(web, "(()=>{const note=document.querySelector('#musicTorrGrid .music-provider-note-v63');"
+                            + "const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
+                            + "return !!note?.textContent.includes('YouTube Music matches') && cards.some(card=>"
+                            + "/taylor swift/i.test(card.querySelector('.music-result-artist-v47')?.textContent||'')"
+                            + " && !!card.querySelector('[data-mode=audio]'))})()"));
+            await("Artist search is ready for another query", 5000, () -> jsTrue(web, "!document.querySelector('#musicGo').disabled"));
+
+            js(web, "document.querySelector('#musicQuery').value='Blinding Lights'");
+            tapWeb(web, "#musicGo");
+            await("Searching a song returns a playable YouTube Music title match", 40000,
+                    () -> jsTrue(web, "(()=>{const note=document.querySelector('#musicTorrGrid .music-provider-note-v63');"
+                            + "const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
+                            + "return !!note?.textContent.includes('YouTube Music matches') && cards.some(card=>"
+                            + "/blinding\\\\s+lights/i.test(card.querySelector('.music-result-title-v47')?.textContent||'')"
+                            + " && !!card.querySelector('[data-mode=audio]'))})()"));
+            liveMusicSearchVerified = true;
+        } finally { closeScreen(activity); }
     }
 
     /** Tests the real helper loader, isolated queue worker, and actual v90 WebView using only built-in fixture media. */

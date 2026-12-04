@@ -56,11 +56,24 @@ test('ranking is Unicode-normalized, stable for ties, and retains provider IDs',
   assert.equal(search.selectedProviderId(rows[0]), 'fixture0001');
 });
 
-test('non-Latin provider queries survive the Android confidence filter', () => {
+test('non-Latin provider results survive the search ranking', () => {
   const row = {id:'abcDEF12345', ytId:'abcDEF12345', sourceId:'abcDEF12345', provider:'youtube_music',
     title:'夜に駆ける', track:'夜に駆ける', artist:'YOASOBI', album:'THE BOOK', duration:261};
   assert.equal(search.normalize('夜に駆ける'), '夜に駆ける');
-  assert.deepEqual(search.confidentProviderResults('夜に駆ける', [row]), [row]);
+  assert.deepEqual(search.providerResults('夜に駆ける', [row]), [row]);
+});
+
+test('artist searches and provider-corrected song spellings keep valid ranked hits', () => {
+  const corrected = {id:'abcDEF12345', sourceId:'abcDEF12345', provider:'youtube_music',
+    title:'Blinding Lights', track:'Blinding Lights', artist:'The Weeknd', album:'', duration:0};
+  assert.equal(search.isConfident('Blinding Lites', [corrected]), false);
+  assert.deepEqual(search.providerResults('Blinding Lites', [corrected]), [corrected]);
+  assert.equal(search.selectedProviderId(search.providerResults('Blinding Lites', [corrected])[0]), 'abcDEF12345');
+
+  const artistHit = {id:'defABC12345', sourceId:'defABC12345', provider:'youtube_music',
+    title:'Last Last', track:'Last Last', artist:'Burna Boy'};
+  assert.deepEqual(search.providerResults('Burna Boy', [artistHit]), [artistHit]);
+  assert.deepEqual(search.providerResults('Burna Boy', [{...artistHit, sourceId:'invalid', id:'invalid'}]), []);
 });
 
 test('source selection accepts only valid YouTube Music IDs', () => {

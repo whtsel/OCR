@@ -67,7 +67,9 @@ def normalize_song(row):
     artist = ' & '.join(artists)[:240]
     album = _album_name(row.get('album'))
     seconds = _duration(row.get('duration_seconds'))
-    if not VIDEO_ID.fullmatch(video_id) or not title or not artist or not album or not seconds:
+    # Album and duration are optional on legitimate provider song rows. The video ID is the
+    # playback source; missing display metadata must not make a search hit disappear.
+    if not VIDEO_ID.fullmatch(video_id) or not title or not artist:
         return None
     artwork = _artwork(row.get('thumbnails'))
     return {
@@ -81,7 +83,8 @@ def normalize_song(row):
 
 def search_songs(client, query, limit=30):
     limit = max(1, min(40, int(limit)))
-    response = client.search(query, filter='songs', limit=limit, ignore_spelling=True)
+    # Keep YouTube Music's normal spelling correction so everyday typos still find songs.
+    response = client.search(query, filter='songs', limit=limit, ignore_spelling=False)
     rows, seen = [], set()
     for item in response if isinstance(response, list) else []:
         row = normalize_song(item)

@@ -42,7 +42,7 @@ class TestMusicSearch(unittest.TestCase):
         client = FakeYTMusic([song()])
         rows = search.search_songs(client, 'North Signal — Quiet Signal', 30)
         self.assertEqual(client.calls, [('North Signal — Quiet Signal', {
-            'filter':'songs', 'limit':30, 'ignore_spelling':True})])
+            'filter':'songs', 'limit':30, 'ignore_spelling':False})])
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], 'QUIETSIGN01')
         self.assertEqual(rows[0]['sourceId'], 'QUIETSIGN01')
@@ -61,19 +61,29 @@ class TestMusicSearch(unittest.TestCase):
         self.assertEqual(row['duration'], 185)
         self.assertEqual(row['artwork'], 'https://i.ytimg.com/cover-large.jpg')
 
-    def test_search_returns_only_available_complete_song_rows_with_valid_provider_ids(self):
+    def test_search_returns_available_song_rows_with_valid_provider_ids_and_credits(self):
         rows = search.search_songs(FakeYTMusic([
             song(result_type='album'),
             song(video_id='bad-id'),
             song(available=False),
             song(artists=[]),
-            song(album={'name':''}),
-            song(duration=0),
             song(),
             song(),  # Duplicate provider IDs are returned only once.
         ]), 'Quiet Signal', 30)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['sourceId'], 'QUIETSIGN01')
+
+    def test_search_keeps_valid_song_hits_when_album_or_duration_is_missing(self):
+        rows = search.search_songs(FakeYTMusic([
+            song(video_id='ALBUMMISS01', album={'name':''}),
+            song(video_id='DURMISS0001', duration=0),
+        ]), 'Quiet Signal', 30)
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0]['album'], '')
+        self.assertEqual(rows[0]['duration'], 185)
+        self.assertEqual(rows[1]['album'], 'Night Transit')
+        self.assertEqual(rows[1]['duration'], 0)
+        self.assertTrue(all(search.VIDEO_ID.fullmatch(row['sourceId']) for row in rows))
 
     def test_search_limit_is_clamped_and_applied_to_results(self):
         client = FakeYTMusic([song(video_id=f'QUIET{n:06d}') for n in range(1, 7)])
@@ -125,14 +135,20 @@ class TestMusicSearch(unittest.TestCase):
                     {'musicShelfRenderer':{'title':{'runs':[{'text':'Songs'}]},
                         'contents':[{'musicResponsiveListItemRenderer':renderer}]}}
                 ]}}}
-                client._send_request = lambda endpoint, body, additionalParams='': response
-                parsed = client.search('North Signal Quiet Signal', filter='songs', limit=1, ignore_spelling=True)
-                self.assertEqual(parsed[0]['resultType'], 'song')
-                normalized = search.normalize_song(parsed[0])
-                self.assertEqual(normalized['sourceId'], 'QUIETSIGN01')
-                self.assertEqual(normalized['artist'], 'North Signal')
-                self.assertEqual(normalized['album'], 'Night Transit')
-                self.assertEqual(normalized['duration'], 185)
+                calls = []
+                def send(endpoint, body, additionalParams=''):
+                    calls.append((endpoint, body))
+                    return response
+                client._send_request = send
+                normalized_rows = search.search_songs(client, 'North Signal Quiet Signal', 1)
+                self.assertEqual(len(normalized_rows), 1)
+                self.assertEqual(normalized_rows[0]['sourceId'], 'QUIETSIGN01')
+                self.assertEqual(normalized_rows[0]['artist'], 'North Signal')
+                self.assertEqual(normalized_rows[0]['album'], 'Night Transit')
+                self.assertEqual(normalized_rows[0]['duration'], 185)
+                from ytmusicapi.parsers.search import get_search_params
+                self.assertEqual(calls[0][1]['params'], get_search_params('songs', None, False))
+                self.assertNotEqual(calls[0][1]['params'], get_search_params('songs', None, True))
             finally:
                 sys.path.remove(folder)
                 for name in list(sys.modules):

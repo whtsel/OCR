@@ -139,8 +139,27 @@
       .filter(row => !!selectedProviderId(row));
   }
 
+  // The provider already ranked these Songs results and may have corrected a typo.
+  // Keep every valid provider hit; use local field matching to sort, never to erase it.
+  function providerResults(query, rows, limit = 30) {
+    const valid = (Array.isArray(rows) ? rows : []).filter(row =>
+      !!selectedProviderId(row) && !!text(row.track || row.title) && !!text(row.artist || row.channel));
+    const ranked = valid.map((row, index) => ({row, index, ...score(query, row)}))
+      .sort((a, b) => b.score - a.score || a.index - b.index);
+    const seen = new Set(), result = [];
+    const maximum = Math.max(1, Math.min(60, Number(limit) || 30));
+    for (const entry of ranked) {
+      const id = selectedProviderId(entry.row);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      result.push(entry.row);
+      if (result.length >= maximum) break;
+    }
+    return result;
+  }
+
   const api = Object.freeze({normalize, score, rank, isConfident, confidentResults,
-    confidentProviderResults, selectedProviderId});
+    confidentProviderResults, providerResults, selectedProviderId});
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.bbxAndroidMusicSearch = api;
 })();

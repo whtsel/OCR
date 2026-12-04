@@ -18,7 +18,8 @@
   const norm = value => clean(value).normalize('NFKD').toLowerCase()
     .replace(/\p{M}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
   const identity = item => item.catalogTrackId ? `album:${item.catalogTrackId}` : item.id && item.album ? `pick:${item.id}`
-    : JSON.stringify([artist(item), title(item), item.album || '', item.duration || 0, item.explicit === true]);
+    : window.bbxAndroidMusicSearch?.selectedProviderId(item) ? `youtube:${window.bbxAndroidMusicSearch.selectedProviderId(item)}`
+      : JSON.stringify([artist(item), title(item), item.album || '', item.duration || 0, item.explicit === true]);
   const recordingKey = track => JSON.stringify([track.ref, track.title, track.artist, track.album, track.seconds, track.source]);
 
   // Internal shortcuts for known exact recordings. Every other resolvable v90 track uses the same engine.
@@ -32,12 +33,14 @@
     const item = catalogueItem(candidate);
     if (!item) return null;
     if (item._preparedRecording) return item._preparedRecording;
+    const rawSeconds = Number(item.duration);
+    const seconds = Number.isFinite(rawSeconds) && rawSeconds > 0 && rawSeconds <= 1800 ? Math.round(rawSeconds) : 0;
     const track = {ref:clean(identity(item)).slice(0,640), title:clean(title(item)), artist:clean(artist(item)),
-      album:clean(item.album), seconds:Math.round(Number(item.duration)), source:''};
-    if (!track.title || !track.artist || !track.album || [track.title,track.artist,track.album].some(s => s.length > 240)
-        || !Number.isInteger(track.seconds) || track.seconds <= 0 || track.seconds > 1800) return null;
-    const a = norm(track.artist), t = norm(track.title), album = norm(track.album);
+      album:clean(item.album), seconds, source:''};
     const selected = window.bbxAndroidMusicSearch?.selectedProviderId(item) || '';
+    if (!track.title || !track.artist || [track.title,track.artist,track.album].some(s => s.length > 240)
+        || (!selected && (!track.album || !track.seconds))) return null;
+    const a = norm(track.artist), t = norm(track.title), album = norm(track.album);
     track.source = selected || pinned.find(p => p.artist === a && p.title === t && p.albums.includes(album)
         && Math.abs(p.seconds - track.seconds) <= 3)?.id || '';
     return track;
@@ -166,15 +169,12 @@
     let providerError = null;
     try {
       const {results = []} = await window.bbxAndroidRequest(`/api/mobile/music-search?q=${encodeURIComponent(text)}`);
-      const provider = (Array.isArray(results) ? results : []).filter(row => {
-        const duration = Number(row?.duration) || 0;
-        return search.selectedProviderId(row) && String(row?.title || row?.track || '').trim()
-          && String(row?.artist || '').trim() && String(row?.album || '').trim()
-          && duration > 0 && duration <= 1800;
-      });
-      // The Android matcher is Unicode-aware; the shared desktop score is ASCII-only and
-      // would discard valid non-Latin provider results after this confidence check.
-      const rankedProvider = search.confidentProviderResults(text, provider, 30);
+      const provider = (Array.isArray(results) ? results : []).filter(row =>
+        search.selectedProviderId(row) && String(row?.title || row?.track || '').trim()
+          && String(row?.artist || row?.channel || '').trim());
+      // YouTube Music has already matched and ranked this Songs query. Rank its hits for display,
+      // but don't discard a valid result because its spelling differs or album metadata is absent.
+      const rankedProvider = search.providerResults(text, provider, 30);
       if (rankedProvider.length) return rememberAndroidMusicSearch(key, rankedProvider);
     } catch (error) {
       providerError = error;
@@ -260,7 +260,7 @@
     if (homeRows) homeRows.hidden = true;
     if (clear) clear.hidden = false;
     musicSearchSkeleton();
-    if (message) message.textContent = 'Searching YouTube Music Songs…';
+    if (message) message.textContent = 'Searching YouTube Music…';
     if (meta) meta.textContent = '';
     if (button) { button.disabled = true; button.textContent = 'Searching…'; setMusicElementLoading(button, true, 'Searching'); }
     const current = () => request === androidMusicSearchSequence
@@ -295,7 +295,7 @@
         ? providerRows.length
           ? `${results.length} YouTube Music match${results.length === 1 ? '' : 'es'} ready`
           : `${results.length} local song match${results.length === 1 ? '' : 'es'} shown as fallback`
-        : 'No close song or artist matches found. Try another spelling or add another word.';
+        : 'No songs found. Try a song title or artist name, or check the spelling.';
       if (meta) meta.textContent = '';
       return results;
     } catch {
