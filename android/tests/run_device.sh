@@ -37,7 +37,8 @@ fi
 if [[ "${BBX_VERIFY_HELPER_FIXTURE:-0}" == 1 ]]; then
     args+=(-e helper_fixture yes)
 fi
-out=$("$adb" shell am instrument -w -r "${args[@]}" "$package.test/com.blackboxstream.mobile.BlackBoxSmoke")
+out_status=0
+out=$("$adb" shell am instrument -w -r "${args[@]}" "$package.test/com.blackboxstream.mobile.BlackBoxSmoke") || out_status=$?
 printf '%s\n' "$out"
 if [[ "${BBX_VERIFY_HELPER_FIXTURE:-0}" == 1 ]]; then
     trace=$("$adb" logcat -d -v raw -s BlackBoxSmoke:I | grep '^v90 fixture:' | tail -8 || true)
@@ -56,7 +57,7 @@ if [[ "${BBX_VERIFY_MUSIC_ONLY:-0}" == 1 ]]; then
         fi
     fi
 fi
-if [[ "$out" != *'PASS BlackBox Android smoke'* || "$out" != *'INSTRUMENTATION_CODE: -1'* ||
+if [[ "$out_status" -ne 0 || "$out" != *'PASS BlackBox Android smoke'* || "$out" != *'INSTRUMENTATION_CODE: -1'* ||
     ( -n "${BBX_PUBLIC_MEDIA_HASHES:-}" && "$out" != *'both played with networking off'* ) ||
     ( "${BBX_VERIFY_MUSIC_ONLY:-0}" == 1 && "$out" != *'PASS Original v90 Music:'* ) ||
     ( "${BBX_VERIFY_KNOWN_ALBUM_ONLY:-0}" == 1 && "$out" != *'PASS Original v90 Music: known album ID played'* ) ||
@@ -69,7 +70,7 @@ if [[ "$out" != *'PASS BlackBox Android smoke'* || "$out" != *'INSTRUMENTATION_C
         diagnostic=${diagnostic//'%'/'%25'}
         diagnostic=${diagnostic//$'\r'/'%0D'}
         diagnostic=${diagnostic//$'\n'/'%0A'}
-        printf '::error::Android smoke failed: %s\n' "${diagnostic:-no result or application logs}"
+        printf '::error::Android smoke failed (adb exit %s): %s\n' "$out_status" "${diagnostic:-no result or application logs}"
     fi
     exit 1
 fi
