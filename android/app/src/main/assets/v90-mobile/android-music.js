@@ -153,12 +153,7 @@
     const text = String(query || '').trim().slice(0,130);
     const search = window.bbxAndroidMusicSearch;
     if (text.length < 2) return [];
-    if (!search) {
-      const originals = window.bbxMusicSearchV76?.search(text, {limit:30}).songs?.map(row => row.track) || [];
-      if (originals.length) return originals;
-      const {results} = await window.bbxAndroidRequest(`/api/mobile/music?q=${encodeURIComponent(text)}`);
-      return results;
-    }
+    if (!search) throw new Error('Music search did not load. Reload the app and try again.');
 
     const key = search.normalize(text);
     const failed = androidMusicSearchErrors.get(key);
@@ -166,48 +161,79 @@
     if (failed) androidMusicSearchErrors.delete(key);
     const cached = androidMusicSearchCache.get(key);
     if (cached && Date.now() - cached.at < androidMusicSearchCacheMs) return cached.rows.map(row => ({...row}));
-    const index = window.bbxMusicSearchV76?.search(text, {limit:30}) || null;
+
+    // Search the live provider first. The bundled index is consulted only after this request.
+    let providerError = null;
     try {
       const {results = []} = await window.bbxAndroidRequest(`/api/mobile/music-search?q=${encodeURIComponent(text)}`);
       const provider = (Array.isArray(results) ? results : []).filter(row => {
-        const seconds = Number(row?.duration) || 0;
+        const duration = Number(row?.duration) || 0;
         return search.selectedProviderId(row) && String(row?.title || row?.track || '').trim()
           && String(row?.artist || '').trim() && String(row?.album || '').trim()
-          && seconds > 0 && seconds <= 1800;
+          && duration > 0 && duration <= 1800;
       });
       const rankedProvider = search.confidentProviderResults(text, provider, 30)
         .filter(row => typeof providerSearchScoreV63 !== 'function' || providerSearchScoreV63(row, text) >= 0);
       if (rankedProvider.length) return rememberAndroidMusicSearch(key, rankedProvider);
-    } catch { /* Fall back to local results and the existing metadata catalogue. */ }
-
-    let artistAlbums = [];
-    const artistKey = typeof musicArtistNorm === 'function' ? musicArtistNorm(text) : key;
-    const artistHit = (index?.artists || []).some(row =>
-      (typeof musicArtistNorm === 'function' ? musicArtistNorm(row?.name) : search.normalize(row?.name)) === artistKey);
-    if (artistHit && typeof loadMusicAlbumCatalogV63 === 'function') {
-      try {
-        const catalogue = await loadMusicAlbumCatalogV63();
-        artistAlbums = catalogue?.artists?.get(artistKey)?.albums || [];
-      } catch { /* Keep the search suggestions and other song matches available. */ }
+    } catch (error) {
+      providerError = error;
     }
-    const typed = search.expandTypedResults(text, index, artistAlbums, 30);
-    const local = typed.rows;
-    if (typed.intent) return rememberAndroidMusicSearch(key, local);
 
+    // The on-device catalogue is a fallback, not an alternate primary result list.
+    // Match song titles and credited artists only; album names must not manufacture a song match.
+    let index = null;
+    try { index = window.bbxMusicSearchV76?.search(text, {limit:40}) || null; } catch { /* Continue to metadata fallback. */ }
+    const localCandidates = (Array.isArray(index?.songs) ? index.songs : []).map(item =>
+      item?.track && typeof item.track === 'object' ? item.track : item)
+      .filter(row => row && typeof row === 'object');
+    const local = search.confidentResults(text, localCandidates, 30);
+    if (local.length) return providerError
+      ? local.map(row => ({...row}))
+      : rememberAndroidMusicSearch(key, local);
+
+    // MusicBrainz supplies metadata-only candidates when the bundled song index has no close hit.
     try {
       const {results = []} = await window.bbxAndroidRequest(`/api/mobile/music?q=${encodeURIComponent(text)}`);
-      return rememberAndroidMusicSearch(key, search.rank(text, [local, Array.isArray(results) ? results : []], 30));
-    } catch (error) {
-      if (local.length) return rememberAndroidMusicSearch(key, local);
-      androidMusicSearchErrors.set(key, {at:Date.now(), error});
+      const metadata = search.confidentResults(text, Array.isArray(results) ? results : [], 30);
+      if (metadata.length) return providerError
+        ? metadata.map(row => ({...row}))
+        : rememberAndroidMusicSearch(key, metadata);
+    } catch { /* A provider error is reported below only when no local result can answer the query. */ }
+
+    if (providerError) {
+      androidMusicSearchErrors.set(key, {at:Date.now(), error:providerError});
       while (androidMusicSearchErrors.size > 48) androidMusicSearchErrors.delete(androidMusicSearchErrors.keys().next().value);
-      throw error;
+      throw providerError;
     }
+    return rememberAndroidMusicSearch(key, []);
   };
 
-  const originalAndroidSearchMusic = searchMusic;
+  function patchAndroidMusicSearchSurface() {
+    const input = byId('musicQuery');
+    if (input) {
+      input.placeholder = 'Search a song or artist';
+      // Do not wire the shared fuzzy album/artist/song suggestion popup on Android.
+      input.dataset.instantWired = '1';
+    }
+    const hero = document.querySelector('#viewMusic .music-hero-content');
+    const heroCopy = hero?.querySelector('p');
+    if (heroCopy) heroCopy.textContent = 'Search YouTube Music for a song or artist. Provider matches come first; accurate on-device song matches are the fallback.';
+    const heroMeta = hero?.querySelector('.music-hero-meta-v47');
+    if (heroMeta) heroMeta.replaceChildren(
+      el('span', '', 'Songs and artists'),
+      el('span', '', 'YouTube Music first'),
+      el('span', '', 'Local matches as fallback'),
+      el('span', '', 'Selected source IDs retained'));
+    const structuredHeading = byId('musicSearchPane')?.querySelector('.music-section-title-v47');
+    if (structuredHeading) structuredHeading.hidden = true;
+    window.bbxMusicSearchV76?._close?.();
+  }
+  patchAndroidMusicSearchSurface();
+  document.addEventListener('DOMContentLoaded', patchAndroidMusicSearchSurface, {once:true});
+  window.addEventListener('bbx:view', patchAndroidMusicSearchSurface);
+
   let androidMusicSearchSequence = 0, androidMusicSearchRestore = null;
-  searchMusic = async function (query, mode) {
+  searchMusic = async function (query) {
     const text = String(query || '').trim();
     const request = ++androidMusicSearchSequence;
     if (androidMusicSearchRestore) {
@@ -215,21 +241,29 @@
       androidMusicSearchRestore = null;
       cancel();
     }
+    if (text.length < 2) {
+      const pane = byId('musicSearchPane'), homeRows = byId('musicRows'), clear = byId('musicClear');
+      if (pane) pane.hidden = true;
+      if (homeRows) homeRows.hidden = false;
+      if (clear) clear.hidden = true;
+      const message = byId('musicMsg');
+      if (message) message.textContent = text ? 'Enter at least 2 characters to search.' : '420 genre picks ready';
+      return [];
+    }
     const search = window.bbxAndroidMusicSearch;
-    if (text.length < 2 || !search) return originalAndroidSearchMusic.call(this, query, mode);
-
-    const pane = byId('musicSearchPane'), rows = byId('musicRows'), clear = byId('musicClear');
+    const pane = byId('musicSearchPane'), homeRows = byId('musicRows'), clear = byId('musicClear');
     const message = byId('musicMsg'), meta = byId('musicSearchMeta'), button = byId('musicGo');
     const buttonText = button?.textContent;
+    patchAndroidMusicSearchSurface();
     if (pane) pane.hidden = false;
-    if (rows) rows.hidden = true;
+    if (homeRows) homeRows.hidden = true;
     if (clear) clear.hidden = false;
     musicSearchSkeleton();
     if (message) message.textContent = 'Searching YouTube Music Songs…';
-    if (meta) meta.textContent = 'Checking the provider before local matches';
+    if (meta) meta.textContent = '';
     if (button) { button.disabled = true; button.textContent = 'Searching…'; setMusicElementLoading(button, true, 'Searching'); }
     const current = () => request === androidMusicSearchSequence
-      && (!byId('musicQuery') || search.normalize(byId('musicQuery').value) === search.normalize(text));
+      && (!byId('musicQuery') || search?.normalize(byId('musicQuery').value) === search?.normalize(text));
     const restoreButton = () => {
       if (!button) return;
       setMusicElementLoading(button, false);
@@ -237,41 +271,49 @@
       button.textContent = buttonText || 'Search';
     };
     androidMusicSearchRestore = restoreButton;
-    let delegated = false;
     try {
-      const rows = await getCachedMusicSearchResults(text);
+      if (!search) throw new Error('Music search did not load. Reload the app and try again.');
+      const found = await getCachedMusicSearchResults(text);
       if (!current()) return;
-      const provider = rows.filter(row => row?.provider === 'youtube_music' && search.selectedProviderId(row))
-        .filter(row => typeof providerSearchScoreV63 !== 'function' || providerSearchScoreV63(row, text) >= 0);
-      if (provider.length) {
-        const genre = inferSearchGenre(text, provider);
-        const results = search.rank(text, [provider], 30).map(row => ({...row, genre:inferMusicGenre(row, '') || genre}));
-        const grid = byId('musicTorrGrid');
-        if (grid) grid.className = 'music-results-v47';
-        renderMusicSearchResults(results, 'audio', genre);
-        if (grid) {
-          const note = el('div', 'music-provider-note-v63');
-          note.innerHTML = '<strong>YouTube Music Songs</strong><span>Provider matches are shown first; selected source IDs are kept for playback.</span>';
-          grid.prepend(note);
-        }
-        if (meta) meta.textContent = `${results.length} YouTube Music Songs match${results.length === 1 ? '' : 'es'}`;
-        if (message) message.textContent = 'Provider results ready · each selected song keeps its source ID';
-        return results;
+      const providerRows = found.filter(row => row?.provider === 'youtube_music' && search.selectedProviderId(row));
+      const sourceRows = providerRows.length ? providerRows : found;
+      const genre = inferSearchGenre(text, sourceRows);
+      const results = search.rank(text, [sourceRows], 30)
+        .map(row => ({...row, genre:inferMusicGenre(row, '') || genre}));
+      const grid = byId('musicTorrGrid');
+      if (grid) grid.className = 'music-results-v47';
+      renderMusicSearchResults(results, 'audio', genre);
+      if (grid && results.length) {
+        const note = el('div', 'music-provider-note-v63');
+        note.innerHTML = providerRows.length
+          ? '<strong>YouTube Music matches</strong><span>Tracks are ranked against their title and credited artist.</span>'
+          : '<strong>Local song fallback</strong><span>Only close title or artist matches are shown; album text is not used as a match.</span>';
+        grid.prepend(note);
       }
-      delegated = true;
-      if (androidMusicSearchRestore === restoreButton) androidMusicSearchRestore = null;
-      restoreButton();
-      return await originalAndroidSearchMusic.call(this, query, mode);
+      if (message) message.textContent = results.length
+        ? providerRows.length
+          ? `${results.length} YouTube Music match${results.length === 1 ? '' : 'es'} ready`
+          : `${results.length} local song match${results.length === 1 ? '' : 'es'} shown as fallback`
+        : 'No close song or artist matches found. Try another spelling or add another word.';
+      if (meta) meta.textContent = '';
+      return results;
     } catch {
       if (!current()) return;
-      delegated = true;
-      if (androidMusicSearchRestore === restoreButton) androidMusicSearchRestore = null;
-      restoreButton();
-      return await originalAndroidSearchMusic.call(this, query, mode);
+      const grid = byId('musicTorrGrid');
+      if (grid) {
+        grid.className = 'music-results-v47';
+        const empty = el('div', 'music-library-empty-v47');
+        empty.append(el('span', '', '!'), el('strong', '', 'Music search unavailable'),
+          el('small', '', 'YouTube Music could not be reached and there was no close local song match. Check your connection and try again.'));
+        grid.replaceChildren(empty);
+      }
+      if (message) message.textContent = 'Music search is temporarily unavailable.';
+      if (meta) meta.textContent = '';
+      return [];
     } finally {
       if (androidMusicSearchRestore === restoreButton) {
         androidMusicSearchRestore = null;
-        if (!delegated && request === androidMusicSearchSequence) restoreButton();
+        if (request === androidMusicSearchSequence) restoreButton();
       }
     }
   };

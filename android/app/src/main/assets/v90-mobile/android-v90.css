@@ -1,4 +1,7 @@
 /* Responsive Android additions. Everything else is the desktop v90 stylesheet. */
+/* Android Music is provider-first; hide the shared fuzzy suggestions and structured search heading. */
+.bbx-android #musicInstantV76,
+.bbx-android #musicSearchPane > .music-section-title-v47 { display:none !important; }
 .bbx-android .android-tools-row { display:flex; gap:.6rem; flex-wrap:wrap; align-items:center; margin:.7rem 0; }
 .bbx-android .android-privacy { margin:.65rem 0; }
 .bbx-android .android-desktop-only,

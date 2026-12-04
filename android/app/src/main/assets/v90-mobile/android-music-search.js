@@ -15,9 +15,7 @@
     let best = 0;
     for (const fieldWord of fieldWords) {
       if (fieldWord === queryToken) best = 1;
-      else if (queryToken.length >= 3 && fieldWord.startsWith(queryToken)) best = Math.max(best, 0.72);
-      else if (fieldWord.length >= 4 && queryToken.startsWith(fieldWord)) best = Math.max(best, 0.55);
-      else if (queryToken.length >= 4 && fieldWord.includes(queryToken)) best = Math.max(best, 0.42);
+      else if (queryToken.length >= 3 && fieldWord.startsWith(queryToken)) best = Math.max(best, 0.82);
     }
     return best;
   }
@@ -25,36 +23,34 @@
   function score(query, row) {
     const q = normalize(query);
     const queryWords = words(q);
-    if (!q || !queryWords.length || !row || typeof row !== 'object') return {score:0, coverage:0};
+    const empty = {score:-100, coverage:0, strongMatches:0, titleMatches:0, artistMatches:0};
+    if (!q || !queryWords.length || !row || typeof row !== 'object') return {...empty, score:0};
     const title = normalize(row.track || row.title);
     const artist = normalize(row.artist || row.channel);
-    const album = normalize(row.album);
-    if (!title) return {score:-100, coverage:0};
-    const titleWords = words(title), artistWords = words(artist), albumWords = words(album);
-    let value = 0, matched = 0, titleHits = 0, artistHits = 0;
+    if (!title) return empty;
+    const titleWords = words(title), artistWords = words(artist);
+    let value = 0, matched = 0, titleMatches = 0, artistMatches = 0;
     for (const word of queryWords) {
-      const t = tokenQuality(word, titleWords), a = tokenQuality(word, artistWords), b = tokenQuality(word, albumWords);
-      const best = Math.max(t * 14, a * 11, b * 8);
-      if (best > 0) {
-        value += best; matched++;
-        if (t > 0) titleHits++;
-        if (a > 0) artistHits++;
+      const t = tokenQuality(word, titleWords), a = tokenQuality(word, artistWords);
+      const useTitle = t >= a, quality = Math.max(t, a);
+      if (quality > 0) {
+        matched++;
+        value += quality * (useTitle ? 20 : 16);
+        if (useTitle) titleMatches++;
+        else artistMatches++;
       } else value -= 3;
     }
-    if (title === q) value += 55;
-    else if (title.startsWith(q)) value += 25;
-    else if (title.includes(q)) value += 14;
+    if (title === q) value += 45;
+    else if (title.startsWith(q)) value += 24;
+    else if (title.includes(q)) value += 12;
     if (artist && artist === q) value += 44;
     else if (artist && artist.startsWith(q)) value += 22;
     else if (artist && artist.includes(q)) value += 11;
-    if (album && album === q) value += 42;
-    else if (album && album.startsWith(q)) value += 21;
-    else if (album && album.includes(q)) value += 10;
-    if (titleHits && artistHits) value += 12;
-    if (matched === queryWords.length) value += 12;
-    if (album) value += 2;
+    if (titleMatches && artistMatches) value += 10;
+    if (matched === queryWords.length) value += 10;
     if (seconds(row.duration)) value += 1;
-    return {score:value, coverage:matched / queryWords.length};
+    return {score:value, coverage:matched / queryWords.length,
+      strongMatches:titleMatches + artistMatches, titleMatches, artistMatches};
   }
 
   function selectedProviderId(row) {
@@ -123,58 +119,28 @@
   }
 
   function isConfident(query, rows) {
+    const queryWords = words(query);
+    if (!queryWords.length) return false;
     return (rows || []).some(row => {
       const result = score(query, row);
-      return result.score >= 50 && result.coverage >= 0.7;
+      if (result.coverage < 1) return false;
+      if (queryWords.length > 1 && (result.score < 25 || result.strongMatches < queryWords.length)) return false;
+      return result.score >= (queryWords.length === 1 ? 10 : 25);
     });
+  }
+
+  function confidentResults(query, rows, limit = 30) {
+    const ranked = rank(query, [Array.isArray(rows) ? rows : []], 60);
+    return ranked.filter(row => isConfident(query, [row])).slice(0, Math.max(1, Math.min(60, Number(limit) || 30)));
   }
 
   function confidentProviderResults(query, rows, limit = 30) {
-    const ranked = rank(query, [Array.isArray(rows) ? rows : []], limit);
-    return isConfident(query, ranked) ? ranked : [];
+    return confidentResults(query, Array.isArray(rows) ? rows : [], limit)
+      .filter(row => !!selectedProviderId(row));
   }
 
-  function typedIntent(query, index) {
-    const q = normalize(query);
-    if (!q) return '';
-    const exactAlbum = (index?.albums || []).some(album => {
-      const title = normalize(album?.title), artist = normalize(album?.artist);
-      return title === q || (artist && normalize(`${album?.artist || ''} ${album?.title || ''}`) === q);
-    });
-    if (exactAlbum) return 'album';
-    return (index?.artists || []).some(artist => normalize(artist?.name) === q) ? 'artist' : '';
-  }
-
-  function albumTracks(album) {
-    const id = text(album?.id || album?.albumId), title = text(album?.title), artist = text(album?.artist);
-    if (!id || !title || !Array.isArray(album?.rawTracks)) return [];
-    return album.rawTracks.map((raw, index) => {
-      if (!Array.isArray(raw) || !text(raw[0])) return null;
-      const number = Number(raw[3]) || index + 1, disc = Number(raw[4]) || 1;
-      return {catalogTrackId:`${id}:${disc}:${number}`, title:text(raw[0]), track:text(raw[0]),
-        artist:text(raw[1]) || artist, album:title, albumId:id, artwork:text(album.artwork),
-        thumbnail:text(album.artwork), duration:seconds(raw[2]), trackNumber:number, discNumber:disc,
-        explicit:raw[5] === true || raw[5] === 1, genre:text(album.genre), source:'album-catalog'};
-    }).filter(Boolean);
-  }
-
-  function expandTypedResults(query, index, artistAlbums = [], limit = 30) {
-    const q = normalize(query), songs = (index?.songs || []).map(item => item?.track || item)
-      .filter(row => row && typeof row === 'object');
-    const exactAlbums = (index?.albums || []).filter(album => {
-      const title = normalize(album?.title), artist = normalize(album?.artist);
-      return title === q || (artist && normalize(`${album?.artist || ''} ${album?.title || ''}`) === q);
-    });
-    const artistHit = artistAlbums.length > 0 || (index?.artists || []).some(artist => normalize(artist?.name) === q);
-    const albums = [...exactAlbums, ...(artistHit ? artistAlbums : [])];
-    const uniqueAlbums = [...new Map(albums.filter(Boolean).map(album => [String(album.id || album.albumId), album])).values()];
-    const tracks = uniqueAlbums.flatMap(albumTracks).slice(0, Math.max(1, Math.min(60, Number(limit) || 30)));
-    const intent = tracks.length ? typedIntent(query, index) || (artistAlbums.length ? 'artist' : '') : '';
-    return {intent, rows:rank(query, [tracks, songs], limit)};
-  }
-
-  const api = Object.freeze({normalize, score, rank, isConfident, confidentProviderResults,
-    selectedProviderId, typedIntent, albumTracks, expandTypedResults});
+  const api = Object.freeze({normalize, score, rank, isConfident, confidentResults,
+    confidentProviderResults, selectedProviderId});
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.bbxAndroidMusicSearch = api;
 })();
