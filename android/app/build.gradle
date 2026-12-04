@@ -68,8 +68,10 @@ android {
 
 if (musicHelper) {
     def zipapp = rootProject.file('vendor/ytdlp')
+    def searchRuntime = rootProject.file('vendor/ytmusicapi-runtime.zip')
     tasks.register('stagePinnedMusicHelper') {
         inputs.file(zipapp)
+        inputs.file(searchRuntime)
         inputs.property('musicPreview', preview)
         inputs.property('fastStartPreview', fastPreview)
         inputs.property('offlineMusic', offlineMusic)
@@ -85,6 +87,12 @@ if (musicHelper) {
             def raw = helperRaw.get().file('raw/ytdlp').asFile
             raw.parentFile.mkdirs()
             raw.bytes = bytes
+            def searchBytes = searchRuntime.bytes
+            def searchHash = java.security.MessageDigest.getInstance('SHA-256').digest(searchBytes).encodeHex().toString()
+            if (searchBytes.length != 548810 || searchHash != '6d4219dbc6ab966ca3aa3697091798a0ad5eafcfe6626149cbec254ccfdfc667') {
+                throw new GradleException('The ytmusicapi Android runtime does not match its package lock.')
+            }
+            helperRaw.get().file('raw/ytmusicapi_runtime.zip').asFile.bytes = searchBytes
             if (preview) {
                 def label = previewRes.get().file('values/strings.xml').asFile
                 label.parentFile.mkdirs()

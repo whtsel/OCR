@@ -21,6 +21,8 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
@@ -32,11 +34,13 @@ import org.json.JSONObject;
 /** The tested upstream Android 0.18.1 runtime and the pinned zipapp; no web bridge or account state. */
 final class BundledMusicRuntime implements PreparedMusic.Runtime {
     static final String PIN = "e51e69e89489f199530f13d32a4342da3ddb2cf34842f364603a066db05afbf3";
+    static final String SEARCH_RUNTIME_PIN = "6d4219dbc6ab966ca3aa3697091798a0ad5eafcfe6626149cbec254ccfdfc667";
+    private static final long SEARCH_RUNTIME_BYTES = 548810;
     private static final int SOURCE_HINT_LIMIT = 128;
     private static final int OUTPUT_LIMIT = 64 * 1024;
     private static final Object SOURCE_HINT_LOCK = new Object();
     private final Context app;
-    private final File root, nativeDir, script;
+    private final File root, nativeDir, script, searchRuntimeZip, searchPackages;
     private final AtomicFile sourceHints;
     private boolean ready;
     private String companion, searchCompanion;
@@ -48,6 +52,8 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         root = new File(app.getNoBackupFilesDir(), "youtubedl-android");
         nativeDir = new File(app.getApplicationInfo().nativeLibraryDir);
         script = new File(root, "yt-dlp/yt-dlp");
+        searchRuntimeZip = new File(root, "ytmusicapi-runtime.zip");
+        searchPackages = new File(root, "ytmusicapi-runtime");
         // Each APK has its own storage. Only debug fixtures use a separate cache of synthetic IDs.
         sourceHints = new AtomicFile(new File(root, fixtureOnly ? "fixture-recording-sources-v1.json" : "recording-sources-v1.json"));
     }
@@ -57,13 +63,13 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
     @Override public JSONArray searchSongs(String query) throws IOException {
         String text = query == null ? "" : query.trim();
         if (text.length() < 2 || text.length() > 130) return new JSONArray();
-        try { start(); }
+        try { start(); installSearchRuntime(); }
         catch (Exception | LinkageError failed) { throw new IOException("The bundled Music search could not start.", failed); }
         File scratch = new File(root, "music-search-" + UUID.randomUUID());
         if (!scratch.mkdirs() && !scratch.isDirectory()) throw new IOException("Music search storage is unavailable.");
         PreparedMusic.Control control = new PreparedMusic.Control();
         FutureTask<String> task = new FutureTask<>(() -> execute(control, scratch, true, null, null,
-                searchCompanion, 1, text, "--socket-timeout", "12", "--retries", "0",
+                searchCompanion, 2, searchPackages.getAbsolutePath(), text, "--socket-timeout", "12", "--retries", "0",
                 "--extractor-retries", "0", "--fragment-retries", "0", "--quiet", "--no-warnings"));
         Thread worker = new Thread(task, "music-search-helper");
         worker.setDaemon(true);
@@ -144,6 +150,14 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
 
     static boolean matches(File file) throws Exception {
         if (!file.isFile() || file.length() != 3073072) return false;
+        return sha256(file).equals(PIN);
+    }
+
+    private static boolean matchesSearchRuntime(File file) throws Exception {
+        return file.isFile() && file.length() == SEARCH_RUNTIME_BYTES && sha256(file).equals(SEARCH_RUNTIME_PIN);
+    }
+
+    private static String sha256(File file) throws Exception {
         MessageDigest hash = MessageDigest.getInstance("SHA-256");
         try (InputStream in = new FileInputStream(file)) {
             byte[] buffer = new byte[8192];
@@ -151,7 +165,104 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         }
         StringBuilder actual = new StringBuilder();
         for (byte b : hash.digest()) actual.append(String.format(Locale.ROOT, "%02x", b & 255));
-        return PIN.contentEquals(actual);
+        return actual.toString();
+    }
+
+    private synchronized void installSearchRuntime() throws Exception {
+        if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Music helper storage is unavailable.");
+        if (!matchesSearchRuntime(searchRuntimeZip)) {
+            File tmpZip = new File(root, "ytmusicapi-runtime.new");
+            try {
+                try (InputStream in = app.getResources().openRawResource(R.raw.ytmusicapi_runtime);
+                     FileOutputStream out = new FileOutputStream(tmpZip)) {
+                    byte[] buffer = new byte[8192];
+                    for (int n; (n = in.read(buffer)) != -1;) out.write(buffer, 0, n);
+                    out.getFD().sync();
+                }
+                if (!matchesSearchRuntime(tmpZip)) throw new IOException("Music search package checksum verification failed.");
+                if (searchRuntimeZip.exists() && !searchRuntimeZip.delete())
+                    throw new IOException("The previous Music search package could not be replaced.");
+                if (!tmpZip.renameTo(searchRuntimeZip)) throw new IOException("Music search package could not be installed.");
+            } finally { tmpZip.delete(); }
+        }
+        if (installedSearchRuntime()) return;
+
+        File unpacking = new File(root, "ytmusicapi-runtime.installing");
+        deleteSearchScratch(unpacking);
+        if (!unpacking.mkdirs()) throw new IOException("Music search package storage is unavailable.");
+        long total = 0;
+        int entries = 0;
+        String canonicalRoot = unpacking.getCanonicalPath() + File.separator;
+        byte[] buffer = new byte[8192];
+        try (ZipInputStream zip = new ZipInputStream(new FileInputStream(searchRuntimeZip))) {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null;) {
+                if (++entries > 512) throw new IOException("Music search package contains too many files.");
+                String name = entry.getName();
+                if (name.isEmpty() || name.startsWith("/") || name.indexOf('\\') >= 0)
+                    throw new IOException("Music search package contains an unsafe path.");
+                for (String part : name.split("/")) if (part.equals("..") || part.equals("."))
+                    throw new IOException("Music search package contains an unsafe path.");
+                File destination = new File(unpacking, name);
+                if (!destination.getCanonicalPath().startsWith(canonicalRoot))
+                    throw new IOException("Music search package contains an unsafe path.");
+                if (entry.isDirectory()) {
+                    if (!destination.isDirectory() && !destination.mkdirs()) throw new IOException("Music search package could not be unpacked.");
+                } else {
+                    File parent = destination.getParentFile();
+                    if (parent != null && !parent.isDirectory() && !parent.mkdirs())
+                        throw new IOException("Music search package could not be unpacked.");
+                    try (FileOutputStream out = new FileOutputStream(destination)) {
+                        for (int n; (n = zip.read(buffer)) != -1;) {
+                            total += n;
+                            if (total > 8 * 1024 * 1024) throw new IOException("Music search package is larger than expected.");
+                            out.write(buffer, 0, n);
+                        }
+                    }
+                }
+                zip.closeEntry();
+            }
+        } catch (Exception failed) {
+            deleteSearchScratch(unpacking);
+            throw failed;
+        }
+        File marker = new File(unpacking, ".bbx-runtime-pin");
+        try (FileOutputStream out = new FileOutputStream(marker)) {
+            out.write(SEARCH_RUNTIME_PIN.getBytes(StandardCharsets.US_ASCII));
+            out.getFD().sync();
+        }
+        if (!new File(unpacking, "ytmusicapi/ytmusic.py").isFile()
+                || !new File(unpacking, "requests/__init__.py").isFile()
+                || !new File(unpacking, "certifi/cacert.pem").isFile()
+                || !new File(unpacking, "charset_normalizer/__init__.py").isFile()
+                || !new File(unpacking, "urllib3/__init__.py").isFile()
+                || !new File(unpacking, "idna/__init__.py").isFile()) {
+            deleteSearchScratch(unpacking);
+            throw new IOException("Music search package is incomplete.");
+        }
+        deleteSearchScratch(searchPackages);
+        if (!unpacking.renameTo(searchPackages)) {
+            deleteSearchScratch(unpacking);
+            throw new IOException("Music search package could not be installed.");
+        }
+    }
+
+    private boolean installedSearchRuntime() {
+        File marker = new File(searchPackages, ".bbx-runtime-pin");
+        if (!marker.isFile() || !new File(searchPackages, "ytmusicapi/ytmusic.py").isFile()
+                || !new File(searchPackages, "requests/__init__.py").isFile()
+                || !new File(searchPackages, "certifi/cacert.pem").isFile()
+                || !new File(searchPackages, "charset_normalizer/__init__.py").isFile()
+                || !new File(searchPackages, "urllib3/__init__.py").isFile()
+                || !new File(searchPackages, "idna/__init__.py").isFile()) return false;
+        try {
+            byte[] bytes = new byte[(int) marker.length()];
+            try (FileInputStream in = new FileInputStream(marker)) {
+                int at = 0;
+                for (int n; at < bytes.length && (n = in.read(bytes, at, bytes.length - at)) != -1;) at += n;
+                if (at != bytes.length) return false;
+            }
+            return SEARCH_RUNTIME_PIN.equals(new String(bytes, StandardCharsets.US_ASCII));
+        } catch (IOException unavailable) { return false; }
     }
 
     private static final String PC_OPEN = "BBX_PC_OPEN:";

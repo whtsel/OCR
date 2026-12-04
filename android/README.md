@@ -2,6 +2,23 @@
 
 This build ports the **actual v90 desktop interface**, not the previous Android watch shelf. The 41 original HTML, CSS, and JavaScript assets from the supplied v90 installer are in `app/src/main/assets/v90/`. `V90-ASSETS.sha256` verifies the original bytes. The installer and v88 source archive did not contain editable source for the Windows engines, so the port supplies the same-origin catalogue and source API using Android components. It does not run a Windows executable, expose an HTTP server, or require a PC.
 
+## Android online Music search
+
+The helper-enabled Android search now uses the public `YTMusic.search` API from the MIT-licensed
+[`ytmusicapi`](https://github.com/sigma67/ytmusicapi) project instead of patching yt-dlp's private
+YouTube Music row flattener. It sends the entered query unchanged, requests the Songs filter with
+spelling rewrites disabled, and asks for up to 30 structured song results. The adapter maps each
+returned song's provider ID, title, credited artists, album, duration, and artwork into the app's
+existing result format. Android still rejects incomplete/invalid rows, ranks against title and
+artist (not album text), and only uses the packaged catalogue as a fallback when no confident
+provider match exists. This replaces the parsing seam, not YouTube Music itself; live provider
+ranking and availability still need a connected-device check.
+
+The bundled pure-Python runtime and dependency versions are pinned in `vendor/ytmusicapi-runtime.lock`;
+package licenses are listed in `vendor/ytmusicapi-runtime.NOTICES.md`. Run
+`python3 -B tests/test_music_search.py` and `node tests/test_android_music_search.cjs` from `android/`
+for offline search-adapter and relevance checks.
+
 ## Full v90 Android with offline Music
 
 **BlackBox Stream v90 Offline 1.5.11** resolves new catalogue downloads with an artist/title

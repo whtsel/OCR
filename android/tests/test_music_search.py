@@ -1,114 +1,143 @@
-"""Synthetic YouTube Music Songs rows; no network, accounts, or audio."""
+"""Structured YouTube Music Songs rows; no network, accounts, or audio."""
 import importlib.util
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+import zipfile
 
 android = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(android / 'vendor' / 'ytdlp'))
 script = android / 'app/src/musicHelper/res/raw/music_search.py'
 spec = importlib.util.spec_from_file_location('music_search', script)
 search = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(search)
 
 
-def column(runs, fixed=False):
-    kind = 'musicResponsiveListItemFixedColumnRenderer' if fixed else 'musicResponsiveListItemFlexColumnRenderer'
-    return {kind:{'text':{'runs':runs}}}
+def song(video_id='QUIETSIGN01', *, result_type='song', available=True, title='Quiet Signal',
+         artists=None, album=None, duration=185, artwork=None):
+    return {
+        'resultType':result_type, 'isAvailable':available, 'videoId':video_id, 'title':title,
+        'artists':artists if artists is not None else [{'name':'North Signal', 'id':'UC' + 'a' * 22}],
+        'album':album if album is not None else {'name':'Night Transit', 'id':'MPREbRelease'},
+        'duration_seconds':duration,
+        'thumbnails':artwork if artwork is not None else [
+            {'url':'https://i.ytimg.com/cover-small.jpg', 'width':120},
+            {'url':'https://i.ytimg.com/cover-large.jpg', 'width':640},
+        ],
+    }
+
+
+class FakeYTMusic:
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = []
+
+    def search(self, query, **kwargs):
+        self.calls.append((query, kwargs))
+        return self.rows
 
 
 class TestMusicSearch(unittest.TestCase):
-    def test_url_selects_songs_and_encodes_unicode_query(self):
-        import urllib.parse
-        url = search.search_url('North Signal — Quiet Signal')
-        parsed = urllib.parse.urlsplit(url)
-        query = urllib.parse.parse_qs(parsed.query)
-        self.assertEqual(parsed.netloc, 'music.youtube.com')
-        self.assertEqual(parsed.path, '/search')
-        self.assertEqual(query['q'], ['North Signal — Quiet Signal'])
-        self.assertEqual(query['sp'], [search.YTM_SONGS_FILTER])
-
-    def test_song_row_retains_linked_credits_album_runtime_and_art(self):
-        artist_id = 'UC' + 'a' * 22
-        renderer = {
-            'playlistItemData':{'videoId':'QUIETSIGN01'},
-            'flexColumns':[
-                column([{'text':'Quiet Signal'}]),
-                column([
-                    {'text':'North Signal', 'navigationEndpoint':{'browseEndpoint':{'browseId':artist_id}}},
-                    {'text':' • '},
-                    {'text':'Night Transit', 'navigationEndpoint':{'browseEndpoint':{'browseId':'MPREbRelease'}}},
-                    {'text':' • '},
-                    {'text':'3:05'},
-                ]),
-            ],
-            'fixedColumns':[column([{'text':'3:05'}], fixed=True)],
-            'thumbnail':{'musicThumbnailRenderer':{'thumbnail':{'thumbnails':[
-                {'url':'https://i.ytimg.com/vi/QUIETSIGN01/mqdefault.jpg', 'width':320},
-            ]}}},
-        }
-        fields = search.row_fields(renderer)
-        self.assertEqual(fields['title'], 'Quiet Signal')
-        self.assertEqual(fields['artist'], 'North Signal')
-        self.assertEqual(fields['album'], 'Night Transit')
-        self.assertEqual(fields['duration'], 185)
-        self.assertEqual(fields['artwork'], 'https://i.ytimg.com/vi/QUIETSIGN01/mqdefault.jpg')
-
-    def test_duration_parser_rejects_malformed_or_overflowing_minutes(self):
-        self.assertEqual(search.duration_seconds('3:05'), 185)
-        self.assertEqual(search.duration_seconds('1:02:03'), 3723)
-        self.assertEqual(search.duration_seconds('3:70'), 0)
-        self.assertEqual(search.duration_seconds('1:02:70'), 0)
-        self.assertEqual(search.duration_seconds('live'), 0)
-
-    def test_pinned_ytdlp_patch_preserves_structured_song_metadata(self):
-        from yt_dlp import YoutubeDL
-        from yt_dlp.extractor.youtube._tab import YoutubeTabBaseInfoExtractor
-
-        renderer = {
-            'playlistItemData':{'videoId':'QUIETSIGN01'},
-            'flexColumns':[
-                column([{'text':'Quiet Signal'}]),
-                column([
-                    {'text':'North Signal', 'navigationEndpoint':{'browseEndpoint':{'browseId':'UC' + 'a' * 22}}},
-                    {'text':' • '},
-                    {'text':'Night Transit', 'navigationEndpoint':{'browseEndpoint':{'browseId':'MPREbRelease'}}},
-                    {'text':' • '},
-                    {'text':'3:05'},
-                ]),
-            ],
-        }
-        search.patch_music_rows()
-        with YoutubeDL({'quiet':True, 'no_warnings':True}) as engine:
-            row = YoutubeTabBaseInfoExtractor(engine)._music_reponsive_list_entry(renderer)
-        self.assertEqual(row['id'], 'QUIETSIGN01')
-        self.assertEqual(row['sourceId'], 'QUIETSIGN01')
-        self.assertEqual(row['provider'], 'youtube_music')
-        self.assertEqual(row['title'], 'Quiet Signal')
-        self.assertEqual(row['artist'], 'North Signal')
-        self.assertEqual(row['album'], 'Night Transit')
-        self.assertEqual(row['duration'], 185)
-
-    def test_song_search_filters_incomplete_rows_and_preserves_provider_id(self):
-        complete = {'id':'QUIETSIGN01', 'title':'Quiet Signal', 'artists':['North Signal'],
-                    'album':'Night Transit', 'duration':185, 'artwork':'https://i.ytimg.com/cover.jpg'}
-        incomplete = dict(complete, id='NOALBUM0001', album='')
-
-        class Engine:
-            def __init__(self): self.url = ''
-            def extract_info(self, url, *, download, process):
-                self.url = url
-                self.assertions = (download, process)
-                return {'entries':[complete, incomplete]}
-
-        engine = Engine()
-        rows = search.search_songs(engine, 'Quiet Signal', 12, patch=False)
+    def test_ytmusicapi_songs_filter_uses_exact_query_and_more_candidates(self):
+        client = FakeYTMusic([song()])
+        rows = search.search_songs(client, 'North Signal — Quiet Signal', 30)
+        self.assertEqual(client.calls, [('North Signal — Quiet Signal', {
+            'filter':'songs', 'limit':30, 'ignore_spelling':True})])
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]['id'], 'QUIETSIGN01')
         self.assertEqual(rows[0]['sourceId'], 'QUIETSIGN01')
         self.assertEqual(rows[0]['provider'], 'youtube_music')
-        self.assertEqual(engine.assertions, (False, False))
-        self.assertIn('music.youtube.com/search?', engine.url)
+
+    def test_song_rows_map_artist_album_runtime_and_artwork(self):
+        row = search.normalize_song(song(artists=[
+            {'name':'North Signal', 'id':'UC' + 'a' * 22},
+            {'name':'Guest Artist', 'id':'UC' + 'b' * 22},
+        ]))
+        self.assertEqual(row['title'], 'Quiet Signal')
+        self.assertEqual(row['artist'], 'North Signal & Guest Artist')
+        self.assertEqual(row['artists'], ['North Signal', 'Guest Artist'])
+        self.assertEqual(row['album'], 'Night Transit')
+        self.assertEqual(row['albumId'], 'MPREbRelease')
+        self.assertEqual(row['duration'], 185)
+        self.assertEqual(row['artwork'], 'https://i.ytimg.com/cover-large.jpg')
+
+    def test_search_returns_only_available_complete_song_rows_with_valid_provider_ids(self):
+        rows = search.search_songs(FakeYTMusic([
+            song(result_type='album'),
+            song(video_id='bad-id'),
+            song(available=False),
+            song(artists=[]),
+            song(album={'name':''}),
+            song(duration=0),
+            song(),
+            song(),  # Duplicate provider IDs are returned only once.
+        ]), 'Quiet Signal', 30)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['sourceId'], 'QUIETSIGN01')
+
+    def test_search_limit_is_clamped_and_applied_to_results(self):
+        client = FakeYTMusic([song(video_id=f'QUIET{n:06d}') for n in range(1, 7)])
+        rows = search.search_songs(client, 'Quiet Signal', 2)
+        self.assertEqual(client.calls[0][1]['limit'], 2)
+        self.assertEqual(len(rows), 2)
+
+    def test_artwork_is_restricted_to_trusted_https_hosts(self):
+        row = song(artwork=[
+            {'url':'http://i.ytimg.com/not-https.jpg', 'width':2000},
+            {'url':'https://example.invalid/unknown.jpg', 'width':3000},
+            {'url':'https://lh3.googleusercontent.com/ytm-cover', 'width':800},
+        ])
+        self.assertEqual(search.normalize_song(row)['artwork'], 'https://lh3.googleusercontent.com/ytm-cover')
+
+    def test_bundled_runtime_imports_and_initializes_without_network(self):
+        archive = android / 'vendor/ytmusicapi-runtime.zip'
+        with tempfile.TemporaryDirectory() as folder:
+            with zipfile.ZipFile(archive) as bundle:
+                bundle.extractall(folder)
+            sys.path.insert(0, folder)
+            try:
+                import certifi
+                import requests
+                from ytmusicapi import YTMusic
+                session = requests.Session()
+                session.verify = certifi.where()
+                client = YTMusic(requests_session=session, language='en')
+                self.assertTrue(callable(client.search))
+                self.assertTrue(session.verify.endswith('certifi/cacert.pem'))
+                renderer = {
+                    'playlistItemData':{'videoId':'QUIETSIGN01'},
+                    'flexColumns':[
+                        {'musicResponsiveListItemFlexColumnRenderer':{'text':{'runs':[{'text':'Quiet Signal'}]}}},
+                        {'musicResponsiveListItemFlexColumnRenderer':{'text':{'runs':[
+                            {'text':'North Signal','navigationEndpoint':{'browseEndpoint':{'browseId':'UC' + 'a' * 22}}},
+                            {'text':' • '},
+                            {'text':'Night Transit','navigationEndpoint':{'browseEndpoint':{'browseId':'MPREbRelease'}}},
+                            {'text':' • '}, {'text':'3:05'},
+                        ]}}},
+                    ],
+                    'overlay':{'musicItemThumbnailOverlayRenderer':{'content':{'musicPlayButtonRenderer':{
+                        'playNavigationEndpoint':{'watchEndpoint':{'videoId':'QUIETSIGN01'}}}}}},
+                    'thumbnail':{'musicThumbnailRenderer':{'thumbnail':{'thumbnails':[
+                        {'url':'https://i.ytimg.com/cover.jpg','width':320},
+                    ]}}},
+                }
+                response = {'contents':{'sectionListRenderer':{'contents':[
+                    {'musicShelfRenderer':{'title':{'runs':[{'text':'Songs'}]},
+                        'contents':[{'musicResponsiveListItemRenderer':renderer}]}}
+                ]}}}
+                client._send_request = lambda endpoint, body, additionalParams='': response
+                parsed = client.search('North Signal Quiet Signal', filter='songs', limit=1, ignore_spelling=True)
+                self.assertEqual(parsed[0]['resultType'], 'song')
+                normalized = search.normalize_song(parsed[0])
+                self.assertEqual(normalized['sourceId'], 'QUIETSIGN01')
+                self.assertEqual(normalized['artist'], 'North Signal')
+                self.assertEqual(normalized['album'], 'Night Transit')
+                self.assertEqual(normalized['duration'], 185)
+            finally:
+                sys.path.remove(folder)
+                for name in list(sys.modules):
+                    if name == 'ytmusicapi' or name.startswith(('ytmusicapi.', 'requests', 'urllib3', 'idna', 'certifi', 'charset_normalizer')):
+                        sys.modules.pop(name, None)
 
 
 if __name__ == '__main__':

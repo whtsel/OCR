@@ -1,0 +1,9 @@
+# Pure-Python Android runtime bundled from the official PyPI wheels.
+# charset-normalizer native extensions are intentionally omitted; its Python fallback is retained.
+ytmusicapi==1.12.4  # wheel SHA256 6f2dd849f76850c8053cd40ecd7ae26e1195c0874463784a5203158a1ac453b0
+requests==2.32.5      # wheel SHA256 2462f94637a34fd532264295e186976db0f5d453d1cdd31473c85a6a161affb6
+certifi==2025.11.12   # wheel SHA256 97de8790030bbd5c2d96b7ec782fc2f7820ef8dba6db909ccf95449f2d062d4b
+charset-normalizer==3.4.4  # wheel SHA256 840c25fb618a231545cbab0564a799f101b63b9901f2569faecd6b222ac72381
+idna==3.11            # wheel SHA256 771a87f49d9defaf64091e6e6fe9c18d4833f140bd19464795bc32d966ca37ea
+urllib3==2.5.0        # wheel SHA256 e6b01673c0fa6a13e374b50871808eb3bf7046c4b125b216f6bf1cc604cff0dc
+# Assembled Android runtime archive SHA256: 6d4219dbc6ab966ca3aa3697091798a0ad5eafcfe6626149cbec254ccfdfc667

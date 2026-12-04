@@ -56,6 +56,13 @@ test('ranking is Unicode-normalized, stable for ties, and retains provider IDs',
   assert.equal(search.selectedProviderId(rows[0]), 'fixture0001');
 });
 
+test('non-Latin provider queries survive the Android confidence filter', () => {
+  const row = {id:'abcDEF12345', ytId:'abcDEF12345', sourceId:'abcDEF12345', provider:'youtube_music',
+    title:'夜に駆ける', track:'夜に駆ける', artist:'YOASOBI', album:'THE BOOK', duration:261};
+  assert.equal(search.normalize('夜に駆ける'), '夜に駆ける');
+  assert.deepEqual(search.confidentProviderResults('夜に駆ける', [row]), [row]);
+});
+
 test('source selection accepts only valid YouTube Music IDs', () => {
   const valid = {provider:'youtube_music', sourceId:'invalid', ytId:'abcDEF12345', id:'fixture0001'};
   assert.equal(search.selectedProviderId(valid), 'abcDEF12345');

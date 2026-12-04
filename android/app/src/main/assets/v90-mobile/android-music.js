@@ -172,8 +172,9 @@
           && String(row?.artist || '').trim() && String(row?.album || '').trim()
           && duration > 0 && duration <= 1800;
       });
-      const rankedProvider = search.confidentProviderResults(text, provider, 30)
-        .filter(row => typeof providerSearchScoreV63 !== 'function' || providerSearchScoreV63(row, text) >= 0);
+      // The Android matcher is Unicode-aware; the shared desktop score is ASCII-only and
+      // would discard valid non-Latin provider results after this confidence check.
+      const rankedProvider = search.confidentProviderResults(text, provider, 30);
       if (rankedProvider.length) return rememberAndroidMusicSearch(key, rankedProvider);
     } catch (error) {
       providerError = error;
