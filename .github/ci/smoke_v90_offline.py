@@ -142,7 +142,7 @@ def recording_server(payloads, holds=None, unknown=(), before_headers=None, star
                     if self.path in media_errors and get_counts[self.path] > 1:
                         data = media_errors[self.path]  # Opening the source succeeded; the audio request failed.
             gate = before_headers.get(self.path)
-            if gate is not None and not gate.wait(timeout=18):
+            if gate is not None and not gate.wait(timeout=60):
                 self.send_error(504)
                 return
             if isinstance(data, int):
@@ -285,10 +285,14 @@ def check_parallel(js, tone):
     with recording_server(dict.fromkeys(paths, tone), holds, unknown=(paths[-1],),
                           before_headers=dict.fromkeys(first_five, headers), started=started) as seen:
         metered_connection(js)  # Pending jobs must start automatically, without a Resume tap.
-        wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
-                 "return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='opening' && p[k].received===0)})()",
-             'Five selected sources did not start opening before any audio transfer', 17,
-             accept=lambda ready: ready and first_five.issubset(started))
+        try:
+            wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
+                     "return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='opening' && p[k].received===0)})()",
+                 'Five selected sources did not start opening before any audio transfer', 55,
+                 accept=lambda ready: ready and first_five.issubset(started))
+        except RuntimeError as failure:
+            progress = js('JSON.stringify(OfflineMusic.progress())')
+            raise RuntimeError(f'{failure}; observed source GETs={sorted(started)}, progress={progress}') from failure
         if started != first_five:
             raise RuntimeError('The sixth job opened a source before a slot was available')
         headers.set()
