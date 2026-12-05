@@ -267,15 +267,15 @@ def check_parallel(js, tone):
                    album='Synthetic AAC album', seconds=TRACKS[ESPRESSO][1], number=k, total=6) for k in range(1, 7)]
     request = json.dumps(dict(tracks=tracks, label='Parallel fixture downloads'))
     js(f"OfflineMusic.queue('enqueue',{json.dumps(request)})")
+    rows = [t for t in entries(js) if t['ref'].startswith('fixture:parallel:')]
+    keys = [t['key'] for t in rows]
+    if len(keys) != 6 or any(t['state'] != 'offline' for t in rows):
+        raise RuntimeError('Six controlled jobs did not wait for an Internet connection')
     # Hold jobs while the emulator transitions from offline to a metered link. Otherwise
     # the queue can begin opening sources before the test's network setup returns.
     js("OfflineMusic.queue('pause','')")
     if not js("JSON.parse(OfflineMusic.library()).paused"):
         raise RuntimeError('The fixture queue did not pause before network setup')
-    rows = [t for t in entries(js) if t['ref'].startswith('fixture:parallel:')]
-    keys = [t['key'] for t in rows]
-    if len(keys) != 6 or any(t['state'] != 'offline' for t in rows):
-        raise RuntimeError('Six controlled jobs did not wait for an Internet connection')
     if js("/Wi-Fi by default|Use mobile data/.test(document.querySelector('#offline-downloads').textContent)"):
         raise RuntimeError('Obsolete Wi-Fi/mobile download controls still in the UI')
     paths = []
