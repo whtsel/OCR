@@ -304,9 +304,14 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
             String directId, String excludedSource, String fixture, boolean offline, OfflineMusicLibrary.Progress progress) throws Exception {
         if (control.cancelled) return null;
         OfflineDownloadReport.Attempt test = progress == null ? null : progress.downloadTest();
+        boolean pcFixture = fixture != null && hasPcFixture(scratch);
+        // The emulator fixture intentionally withholds response headers while it starts five
+        // independent helpers. Give only those localhost test requests enough time to reach the
+        // concurrency barrier; real provider requests retain the short socket timeout.
+        String socketTimeout = pcFixture ? "60" : "20";
         // Download the accepted recording from the same v90 extractor session. Prefer AAC
         // when offered, no speculative second transfer, and no retry of a provider refusal.
-        ArrayList<String> options = new ArrayList<>(Arrays.asList("--no-playlist", "--socket-timeout", "20",
+        ArrayList<String> options = new ArrayList<>(Arrays.asList("--no-playlist", "--socket-timeout", socketTimeout,
                 "--retries", "0", "--extractor-retries", "0", "--fragment-retries", "0", "--abort-on-unavailable-fragments",
                 "--no-simulate", "--quiet", "--progress", "--newline", "--progress-delta", progress == null ? "1" : "0.5",
                 "--progress-template", progress == null ? ProgressiveMusicAudio.PROGRESS_TEMPLATE : BYTE_PROGRESS,
@@ -318,7 +323,6 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         // A fresh resolution may pick a different transfer format; never append to old audio bytes.
         if (offline) options.add("--no-continue");
         File audio = new File(scratch, "audio.m4a");
-        boolean pcFixture = fixture != null && hasPcFixture(scratch);
         if (fixture != null && !pcFixture) {
             if (test != null) test.choose("local fixture", directId);
             // Only the test APK may supply a native-generated local tone path; never a bridge URL.
