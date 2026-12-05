@@ -15,7 +15,8 @@ when the provider returns no usable song rows. This is meant to behave like ordi
 search, while keeping the original YouTube Music ID attached for playback. Live provider results
 still depend on network availability; the `BlackBox v90 Music helper preview` workflow has an
 optional `verify_live_search` run that exercises the actual Android search bar for both an artist
-and a song.
+and a song. The separate offline-Music APK uses this same provider search when connected while
+keeping its included catalogue fallback and explicit save-to-Downloads workflow.
 
 The bundled pure-Python runtime and dependency versions are pinned in `vendor/ytmusicapi-runtime.lock`;
 package licenses are listed in `vendor/ytmusicapi-runtime.NOTICES.md`. Run
@@ -35,11 +36,14 @@ and an up-to-date System WebView are required. The original v90 expiry still app
 (end of 31 March 2027 UTC).
 
 - **Music → Find** keeps the original v90 Music discovery UI: fourteen genre shelves, instant and
-  structured results, and ordered album tracklists. Suggestions and submitted results use the same
-  included albums and genre picks. Distinct releases and durations stay separate; a miss is not sent to
-  a provider or filled with an unrelated song. The download buttons explicitly add a song, selected
-  group, or album. A partial album offers **Play saved** and **Queue missing**. The catalogue holds
-  metadata, not bundled audio or a live provider-wide search.
+  structured results, and ordered album tracklists. When connected, instant and submitted searches
+  try YouTube Music Songs first, including corrections such as **Kelvin boy → Kelvyn Boy**; artist
+  names are shown alongside returned tracks. A provider result can be downloaded directly with its
+  selected source ID, including when album or duration metadata is missing. If the provider is
+  unavailable or returns no usable songs, Find falls back to the included album and genre catalogue. Provider tracks are not presented
+  as full album tracklists. Distinct local releases and durations stay separate; no unrelated local
+  song is invented. Download buttons explicitly add a song, selected group, or album. A partial local
+  album offers **Play saved** and **Queue missing**. The catalogue holds metadata, not bundled audio.
 - **Downloads** allows five jobs to start together, including five songs that all need a lookup.
   A song occupies one slot from lookup through publication, so a sixth waits for a slot to free up.
   Offline artist/title resolution has up to 80 seconds after helper launch to select a source, then
@@ -49,10 +53,12 @@ and an up-to-date System WebView are required. The original v90 expiry still app
   briefly. Progress rings show actual received bytes against a known transfer size, or spin during
   lookup and unknown-length transfers.
   The desktop-style **artist + song** ranking stays the same, with strict matching for titles
-  that the PC tokenizer cannot represent. No catalogue row has a preset download ID. A source
-  is remembered for that exact release only after its complete file is saved. If the selected
-  source was removed or its open request returns only “Video unavailable,” Downloads forgets
-  any matching hint and requeues the same song for one fresh search, skipping the old ID.
+  that the PC tokenizer cannot represent. Included catalogue rows have no preset download ID.
+  A live provider result keeps its selected YouTube Music ID for the first download attempt;
+  a removed source gets one fresh search only when album and duration identify the edition.
+  Catalogue lookup sources are remembered for that exact release only after a complete save.
+  If a remembered or selected source was removed or its open request returns only “Video unavailable,”
+  Downloads forgets the matching hint and requeues the same song for one fresh search, skipping the old ID.
   A second unavailable source stops. Downloads marks failed rows when a fresh search was
   attempted. Explicit access refusals, sign-in, rate limits, and errors during transfer do not
   trigger a fresh search. The helper opens the selected source once and
@@ -82,7 +88,11 @@ Dispatch with `publish_apk=true` to also check the separate installation and upl
 ARM64 APK. Controlled transfers exercise fresh search, the retry limit, pause/resume, and refusal handling. The emulator
 also checks playlist continuation behind Android Settings in airplane mode, system media
 Pause/Play, and cleanup on Stop. These tests do not verify live provider downloads on a phone.
-Dispatch the workflow
+Dispatch the workflow with `verify_live_search=true` to build the `.offline.resolve` APK and test
+**Kelvin boy → Kelvyn Boy**, downloading the selected result into Collection, its exact source-ID
+retention across an app restart, offline playback, and the included-catalogue fallback after disconnecting.
+This opt-in check downloads and replays a real provider result. Combine it with
+`publish_apk=true` to also upload the signed `.offline.resolve` APK. Dispatch the workflow
 with `verify_live_catalogue=true` to compare a fresh **Espresso** save from the original Find
 with a fresh save in the archived-helper pilot. They run on the same x86 emulator without preseeded
 files or account credentials. Full v90 searches by artist and title; the pilot calls the archived
@@ -127,8 +137,11 @@ identifiers are copied, and nothing is sent automatically. Emulator fixtures cov
 
 ### Find, PC selection, and recording regression tests
 
-- `node --test android/tests/test_offline_find.cjs` exercises the original bundled catalogue in
-  both Find surfaces, editions, Unicode titles, and catalogue misses.
+- `node --test android/tests/test_offline_find.cjs` exercises both Find surfaces, provider-first
+  wiring, YouTube Music spelling correction, local fallback, editions, Unicode titles, and catalogue misses.
+- `node --test android/tests/test_android_music_search.cjs` checks ranked YouTube Music results,
+  corrected spellings, and validated source IDs; `python3 -B android/tests/test_music_search.py`
+  checks the Songs adapter keeps YouTube Music spelling correction enabled.
 - `node --test android/tests/test_pc_offline_selection.cjs` runs the shipped PC selector and the
   Android mirror on the same listings and compares their selected IDs. This tests the ranking,
   not whether a provider returns the same listing on each platform.

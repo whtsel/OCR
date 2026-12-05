@@ -68,7 +68,7 @@ public final class V90Activity extends Activity {
         root = Ui.column(this); root.setBackgroundColor(0xff101017);
         Ui.fitWindow(this, root); setContentView(root);
         offlineMusic = OfflineMusicService.isOfflineBuild(this);
-        api = offlineMusic ? new V90Api(this, null) : new V90Api(this);
+        api = offlineMusic ? new V90Api(this, PreparedMusic.builtIn(this), false) : new V90Api(this);
         try {
             if (offlineMusic && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
                 WebView.setWebContentsDebuggingEnabled(true); // Test APK only, not the distributed build.
@@ -313,7 +313,7 @@ public final class V90Activity extends Activity {
                 .replace("<script src=\"/app.js", "<script src=\"/android-api.js\"></script>\n<script src=\"/app.js")
                 .replaceAll("<script src=\"/(?:fast-source-v74|play-anyway-v74|local-share-v70|ads-v88|source-votes-v74|vote-gate-v75|votes-sync-v74|privacy-panel-v86|anime-media-v74)\\.js[^\"]*\"></script>", "")
                 .replace("</body>", "<script src=\"/android-port.js\"></script>\n<script src=\"/android-catalogue.js\"></script>\n"
-                        + (offlineMusic ? "<script src=\"/offline-music/offline-find.js\"></script>\n<script src=\"/offline-music/offline-music.js\"></script>"
+                        + (offlineMusic ? "<script src=\"/android-music-search.js\"></script>\n<script src=\"/offline-music/offline-find.js\"></script>\n<script src=\"/offline-music/offline-music.js\"></script>"
                                 : "<script src=\"/android-music-search.js\"></script>\n<script src=\"/android-music.js\"></script>") + "\n</body>");
         if (offlineMusic) {
             String panels = new String(TorrentMeta.slurp(getAssets().open("v90-offline/music-panels.html"), 24 * 1024), StandardCharsets.UTF_8);

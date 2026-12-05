@@ -1,7 +1,8 @@
 """Drive the full v90 APK and native Music player on a disposable x86 emulator.
 
 Fixtures never request provider audio. The non-debuggable ARM64 build cannot use them.
-The separate --live diagnostic requests one catalogue song without a fixture or credentials.
+The --live and --live-search diagnostics make real provider downloads without credentials; the latter
+starts from offline.resolve's corrected YouTube Music Find result and checks its offline replay.
 """
 import argparse
 import base64
@@ -1028,6 +1029,102 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
         print('::notice::PASS separate install opened the Offline app and left the original Collection intact')
 
 
+def live_search_trial(apk, package=SIDE_PKG):
+    """Download a corrected YouTube Music result in offline.resolve and replay it offline."""
+    p11.adb('install', '-r', apk, timeout=100)
+    airplane(False)
+    queued_key = ''
+    try:
+        with page(package) as js:
+            open_music(js)
+            wait(js, 'JSON.parse(OfflineMusic.library()).connected===true', 'No Android Internet transport for live Find')
+            click(js, '#om-tab-find')
+            query(js, 'Kelvin boy', submit=False)
+            wait(js, "(()=>{const panel=document.querySelector('#musicInstantV76');"
+                     "return !!panel && !panel.hidden && /Kelvyn Boy/i.test(panel.textContent)})()",
+                 'Instant Find did not show YouTube Music spelling-corrected suggestions', 75)
+            click(js, '#musicGo')
+            search_hit = "(()=>{const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
+            search_hit += "const matches=cards.filter(item=>/kelvyn boy/i.test(item.textContent)"
+            search_hit += " && /^[A-Za-z0-9_-]{11}$/.test(item._omTrack?.source||''));"
+            search_hit += "const card=matches.find(item=>window.bbxAndroidMusicSearch.normalize(item._omTrack.title)==='odo')||matches[0];"
+            search_hit += "return card?{title:card._omTrack.title,artist:card._omTrack.artist,source:card._omTrack.source,"
+            search_hit += "ref:card._omTrack.ref}:null})()"
+            hit = wait(js, "(()=>{const note=document.querySelector('#musicTorrGrid .music-provider-note-v63');"
+                          "return !!note?.textContent.includes('YouTube Music matches') && "
+                          "!!(document.querySelector('#musicSearchMeta')?.textContent||'').match(/Kelvyn Boy/i) && "
+                          + search_hit + "})()",
+                       'YouTube Music did not correct Kelvin boy to Kelvyn Boy in offline Find', 75,
+                       accept=lambda value: isinstance(value, dict) and bool(value.get('source')))
+            expected = f'youtube:{hit["source"]}'
+            if hit['ref'] != expected or not re.fullmatch(r'[A-Za-z0-9_-]{11}', hit['source']):
+                raise RuntimeError('Corrected YouTube Music result did not retain its exact source ID')
+
+            click_result = js("(()=>{const card=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')]"
+                              f".find(item=>item._omTrack?.ref==={json.dumps(hit['ref'])});"
+                              "const add=card?.querySelector('.music-card-add-v61');"
+                              "if(!add||add.disabled)return false;add.click();return true})()")
+            if not click_result:
+                raise RuntimeError('The live search result did not expose its Downloads action')
+            row_check = ("(()=>{const r=JSON.parse(OfflineMusic.library()).tracks.find(t=>t.ref==="
+                         + json.dumps(hit['ref'])
+                         + ");return r?{key:r.key,ref:r.ref,source:r.source,title:r.title,"
+                           "artist:r.artist,state:r.state,reason:r.reason}:null})()")
+            queued = wait(js, row_check,
+                          'The selected online result did not reach the Downloads queue', 12,
+                          accept=lambda value: isinstance(value, dict) and bool(value.get('key')))
+            queued_key = queued['key']
+            if (queued['source'], queued['ref'], queued['title'], queued['artist']) != (
+                    hit['source'], hit['ref'], hit['title'], hit['artist']):
+                raise RuntimeError('Downloads changed the selected YouTube Music recording')
+            completed = wait(js, row_check,
+                             'The selected YouTube Music recording did not finish downloading', 300,
+                             accept=lambda value: isinstance(value, dict) and value.get('state') in ('saved', 'failed'))
+            if completed['state'] != 'saved':
+                raise RuntimeError(f"In-app download failed for the selected YouTube Music result ({completed.get('reason') or 'no reason reported'}).")
+            if (completed['source'], completed['ref']) != (hit['source'], hit['ref']):
+                raise RuntimeError('The downloaded file no longer matches the selected YouTube Music source')
+            print(f"::notice::PASS offline.resolve downloaded {hit['title']} by {hit['artist']} from its selected YouTube Music ID")
+
+            stored_path = f'files/offline-music/saved/{queued_key}.m4a'
+            saved_bytes = int(p11.adb('shell', 'run-as', package, 'stat', '-c', '%s', stored_path))
+            if not 32 <= saved_bytes <= 24 * 1024 * 1024:
+                raise RuntimeError('The in-app download did not publish a bounded audio file to Collection')
+            airplane(True)
+            wait(js, 'JSON.parse(OfflineMusic.library()).connected===false', 'Cold playback test did not disconnect')
+
+        p11.adb('shell', 'am', 'force-stop', package)
+        with page(package) as js:
+            open_music(js)
+            wait(js, 'JSON.parse(OfflineMusic.library()).connected===false', 'Restarted playback test unexpectedly has Internet')
+            restored = wait(js, "(()=>{const r=JSON.parse(OfflineMusic.library()).tracks.find(t=>t.key==="
+                           + json.dumps(queued_key)
+                           + ");return r?{ref:r.ref,source:r.source,state:r.state}:null})()",
+                           'Downloaded YouTube Music recording did not survive an app restart', 12,
+                           accept=lambda value: isinstance(value, dict) and value.get('state') == 'saved')
+            if (restored['source'], restored['ref']) != (hit['source'], hit['ref']):
+                raise RuntimeError('The restored offline recording lost its exact YouTube Music identity')
+            play_label = json.dumps(f"Play {hit['title']}")
+            play_action = ("(()=>{const button=[...document.querySelectorAll('#om-saved button')]"
+                           ".find(item=>item.getAttribute('aria-label')===" + play_label + ");"
+                           "if(!button||button.disabled)return false;button.click();return true})()")
+            if not js(play_action):
+                raise RuntimeError('The downloaded result was not available in the offline Collection')
+            player_check = ("(()=>{const p=JSON.parse(OfflineMusic.player());return p.key==="
+                            + json.dumps(queued_key) + " && p.playing && p.position>700})()")
+            wait(js, player_check, 'The downloaded YouTube Music result did not play after restart in airplane mode', 30)
+            click(js, '#om-stop')
+            wait(js, '!JSON.parse(OfflineMusic.player()).key', 'Stop did not clear offline playback')
+            click(js, '#om-tab-find')
+            query(js, 'Joro Wizkid')
+            wait(js, "(()=>{const message=document.querySelector('#musicMsg')?.textContent||'';"
+                     "return /included catalogue match/.test(message) && /Joro/i.test(document.querySelector('#musicTorrGrid')?.textContent||'')})()",
+                 'YouTube Music being offline did not fall back to the included v90 catalogue', 20)
+            print('::notice::PASS downloaded result survived restart, played offline, and Find fell back to the included catalogue')
+    finally:
+        airplane(True)
+
+
 def live_trial(apk):
     """One cold request from the original Find. A refusal is a result, not a retry trigger."""
     title = 'Goodness of God (Live)'
@@ -1087,13 +1184,16 @@ if __name__ == '__main__':
     args.add_argument('apk', type=Path)
     mode = args.add_mutually_exclusive_group()
     mode.add_argument('--live', action='store_true')
+    mode.add_argument('--live-search', action='store_true', help='Verify corrected online Find results, selected-ID queueing and offline fallback')
     mode.add_argument('--upgrade-from', type=Path, help='1.5.4 debug APK signed with the same test key')
     sibling = args.add_mutually_exclusive_group()
     sibling.add_argument('--side-by-side', type=Path, help='x86 sibling of the separately installable release')
     sibling.add_argument('--download-test', type=Path, help='x86 sibling of the separate Download Test APK')
     request = args.parse_args()
     try:
-        if request.live:
+        if request.live_search:
+            live_search_trial(request.apk)
+        elif request.live:
             live_trial(request.apk)
         else:
             with tempfile.TemporaryDirectory() as directory:

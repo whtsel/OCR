@@ -43,9 +43,10 @@ final class WholeFileMusicRuntime implements OfflineMusicLibrary.Downloader {
                 }
             }
         }
-        // Catalogue rows never supply a fixed provider ID. Search unless this exact row
-        // has a remembered successful save; a refresh ignores even that remembered source.
-        return resolver.saveOffline(track, staging, "", excludedSource, fixtureOnly ? track.key : null, progress);
+        // Use the exact ID from a selected YouTube Music result. Catalogue rows still search
+        // unless this exact row has a remembered successful save; a refresh skips the failed ID.
+        String selected = track.source.equals(excludedSource) ? "" : track.source;
+        return resolver.saveOffline(track, staging, selected, excludedSource, fixtureOnly ? track.key : null, progress);
     }
 
     static String lookupArtist(PreparedMusic.Track track) {

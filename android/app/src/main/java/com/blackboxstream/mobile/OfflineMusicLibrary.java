@@ -80,8 +80,7 @@ final class OfflineMusicLibrary {
                 String excludedSource) throws JSONException {
             info = clean(row);
             JSONObject spec = new JSONObject(info.toString());
-            // A missing edition/duration is a visible blocked queue item, not permission to look up a substitute.
-            spec.put("source", "");
+            // A missing edition/duration is usable only when Find retained a selected provider song ID.
             track = new PreparedMusic.Track(spec, false);
             this.batch = batch; this.label = label; this.failure = failure; this.complete = complete;
             this.excludedSource = PreparedMusic.videoId(excludedSource) ? excludedSource : "";
@@ -102,18 +101,20 @@ final class OfflineMusicLibrary {
         }
 
         private static JSONObject clean(JSONObject row) throws JSONException {
-            String ref = text(row, "ref", 630);
+            String ref = text(row, "ref", 630), source = text(row, "source", 11);
             if (ref.isEmpty()) throw new JSONException("Missing recording identity");
+            if (!source.isEmpty() && !PreparedMusic.videoId(source)) throw new JSONException("Invalid selected Music source");
             return new JSONObject().put("ref", ref).put("title", text(row, "title", 240)).put("artist", text(row, "artist", 240))
                     .put("album", text(row, "album", 240)).put("albumArtist", text(row, "albumArtist", 240))
-                    .put("albumId", text(row, "albumId", 100)).put("art", text(row, "art", 400))
+                    .put("albumId", text(row, "albumId", 100)).put("art", text(row, "art", 400)).put("source", source)
                     .put("seconds", Math.max(0, Math.min(PreparedMusic.MAX_SECONDS, row.optInt("seconds"))))
                     .put("disc", Math.max(1, Math.min(100, row.optInt("disc", 1))))
                     .put("number", Math.max(0, Math.min(10000, row.optInt("number"))))
                     .put("total", Math.max(0, Math.min(MAX_BATCH, row.optInt("total"))));
         }
 
-        boolean identified() { return track.seconds > 0 && !track.album.isEmpty(); }
+        boolean hasEdition() { return track.seconds > 0 && !track.album.isEmpty(); }
+        boolean identified() { return !track.source.isEmpty() || hasEdition(); }
         Entry result(String reason, boolean saved) {
             // Failed rows can say whether a fresh search already ran; a manual Retry starts over.
             return new Entry(this, reason, saved, 0, 0, reason.isEmpty() || saved ? "" : excludedSource);
@@ -439,7 +440,7 @@ final class OfflineMusicLibrary {
             }
         } catch (Exception | LinkageError stopped) {
             failure = classify(stopped);
-            if (stopped instanceof SourceUnavailable && entry.excludedSource.isEmpty())
+            if (stopped instanceof SourceUnavailable && entry.excludedSource.isEmpty() && entry.hasEdition())
                 unavailable = ((SourceUnavailable) stopped).id;
             // A lost transport can defer the attempt; a refusal or file failure cannot.
             deferred = link() == 0 && waitForConnection(failure);

@@ -35,10 +35,12 @@
     const seconds = duration > 0 && duration <= 1800 ? duration : 0;
     const albumId = clean(item.albumId, 100);
     const full = albumId ? musicAlbumCatalogV63?.byId.get(albumId) : null;
-    const ref = item.catalogTrackId ? `album:${item.catalogTrackId}` : item.id && album ? `pick:${item.id}`
-      : JSON.stringify([title, artist, album, seconds, item.explicit === true]);
-    return {ref:clean(ref, 630), title, artist, album, albumId, seconds, albumArtist:clean(full?.artist || artist),
-      art:clean(item.artwork || item.thumbnail, 400), disc:item.discNumber || 1, number:item.trackNumber || 0,
+    const source = window.bbxAndroidMusicSearch?.selectedProviderId(item) || '';
+    const ref = item.catalogTrackId ? `album:${item.catalogTrackId}` : source ? `youtube:${source}`
+      : item.id && album ? `pick:${item.id}` : JSON.stringify([title, artist, album, seconds, item.explicit === true]);
+    return {ref:clean(ref, 630), title, artist, album, albumId, seconds, source,
+      albumArtist:clean(full?.artist || artist), art:clean(item.artwork || item.thumbnail, 400),
+      disc:item.discNumber || 1, number:item.trackNumber || 0,
       total:full?.rawTracks.length || item._offlineAlbumSize || (norm(album) === norm(title) ? 1 : 0)};
   }
 
@@ -112,12 +114,88 @@
       MUSIC_GENRES_V50.flatMap(genre => genre.results.map(track => ({...track, genre:genre.title}))));
     return findIndex(query, limit);
   }
+  const providerCache = new Map(), providerPending = new Map(), providerErrors = new Map(), findSources = new Map();
+  const providerCacheMs = 5 * 60_000;
+  const queryKey = query => window.bbxAndroidMusicSearch?.normalize(clean(query, 130)) || norm(clean(query,130));
+  const copyRows = rows => (Array.isArray(rows) ? rows : []).map(row => ({...row}));
+  function trimMap(map, maximum = 48) {
+    while (map.size > maximum) map.delete(map.keys().next().value);
+  }
+  async function liveMusicResults(query) {
+    const text = clean(query, 130), matcher = window.bbxAndroidMusicSearch;
+    if (text.length < 2 || !matcher?.providerResults || typeof window.bbxAndroidRequest !== 'function') return [];
+    const key = matcher.normalize(text);
+    if (!key) return [];
+    const cached = providerCache.get(key);
+    if (cached && Date.now() - cached.at < providerCacheMs) return copyRows(cached.rows);
+    if (cached) providerCache.delete(key);
+    const failed = providerErrors.get(key);
+    if (failed && Date.now() - failed.at < 5000) throw failed.error;
+    if (failed) providerErrors.delete(key);
+    let pending = providerPending.get(key);
+    if (!pending) {
+      pending = Promise.resolve().then(() => window.bbxAndroidRequest(
+        `/api/mobile/music-search?q=${encodeURIComponent(text)}`)).then(({results = []}) => {
+          const rows = copyRows(Array.isArray(results) ? results.slice(0,40) : []);
+          providerErrors.delete(key);
+          providerCache.set(key, {at:Date.now(), rows}); trimMap(providerCache);
+          return rows;
+        }).catch(error => {
+          providerErrors.set(key, {at:Date.now(), error}); trimMap(providerErrors);
+          throw error;
+        }).finally(() => providerPending.delete(key));
+      providerPending.set(key, pending); trimMap(providerPending);
+    }
+    return copyRows(await pending);
+  }
+  function rememberFindSource(query, result) {
+    const key = queryKey(query);
+    findSources.set(key, {source:result.source || 'catalogue', count:result.songs.length,
+      artists:result.artists.map(item => item.name).filter(Boolean).slice(0,5)});
+    trimMap(findSources);
+  }
+  async function searchMusicFind(query, limit = 30) {
+    const text = clean(query, 130);
+    const result = await find.hybrid(text, {
+      local: async (value, maximum) => findLocal(await loadMusicAlbumCatalogV63(), value, maximum),
+      provider: liveMusicResults,
+      limit,
+    });
+    rememberFindSource(text, result);
+    return result;
+  }
+  function showFindSource(query) {
+    const status = findSources.get(queryKey(query));
+    if (!status) return;
+    const message = id('musicMsg'), meta = id('musicSearchMeta'), grid = id('musicTorrGrid');
+    if (grid) grid.querySelectorAll('[data-offline-find-source]').forEach(item => item.remove());
+    if (status.source === 'youtube_music') {
+      if (message) message.textContent = `${status.count} YouTube Music match${status.count === 1 ? '' : 'es'} ready · download a song to this device`;
+      if (meta) meta.textContent = status.artists.length ? `Artists: ${status.artists.join(', ')}` : 'Live YouTube Music song results';
+      if (grid && status.count) {
+        const note = node('div', 'music-provider-note-v63');
+        note.dataset.offlineFindSource = 'youtube_music';
+        note.append(node('strong', '', 'YouTube Music matches'),
+          node('span', '', 'Live song results. Add a track to Downloads to save it on this device.'));
+        grid.prepend(note);
+      }
+    } else {
+      if (message) message.textContent = status.count
+        ? `${status.count} included catalogue match${status.count === 1 ? '' : 'es'} · offline fallback`
+        : 'No match online or in the included v90 catalogue.';
+      if (meta) meta.textContent = status.count ? 'Included v90 catalogue' : '';
+    }
+  }
   musicCatalogSearchV63 = findLocal;
-  getCachedMusicSearchResults = async query => findLocal(await loadMusicAlbumCatalogV63(), query).songs;
-  renderMusicProviderFallbackV63 = async () => {
-    id('musicMsg').textContent = 'No match in the included v90 catalogue.';
-    id('musicTorrGrid').replaceChildren(node('p', 'sub', 'Find searches the songs and releases included in this version. Nothing else was queued.'));
-    return [];
+  getCachedMusicSearchResults = async query => (await searchMusicFind(query, 30)).songs.map(row => ({...row}));
+  renderMusicProviderFallbackV63 = async query => {
+    const result = await searchMusicFind(query, 24), rows = result.songs.slice(0,24);
+    const grid = id('musicTorrGrid');
+    if (grid) grid.className = 'music-results-v47';
+    if (rows.length) renderMusicSearchResults(rows, 'audio', inferSearchGenre(query, rows));
+    else grid?.replaceChildren(node('p', 'sub', 'No match online or in the included v90 catalogue.'));
+    showFindSource(query);
+    return rows;
   };
   loadMusicFeatured = ((original) => (...args) => {
     original(...args);
@@ -143,7 +221,8 @@
     const add = root.querySelector(addControl);
     const playback = root.querySelector('[data-music-play-control]');
     const row = byRef.get(track.ref), isChosen = chosen.has(track.ref);
-    const label = selecting ? `Select ${track.title}` : `Queue ${track.title}`;
+    const action = track.source ? 'Download' : 'Queue';
+    const label = selecting ? `Select ${track.title}` : `${action} ${track.title}`;
     if (playback) {
       playback.hidden = !isSaved(row);
       playback.setAttribute('aria-label', `Play ${track.title}`);
@@ -170,6 +249,13 @@
         line.textContent = `${credits} · ${item.album} · ${musicDuration(item.duration)}`;
     });
   })(renderMusicTrackRowsV63);
+  renderMusicSearchResults = ((original) => (tracks, ...args) => {
+    original(tracks, ...args);
+    [...(id('musicTorrGrid')?.querySelectorAll('.music-result-v47') || [])].forEach((card, index) => {
+      const track = tracks[index], line = card.querySelector('.music-result-artist-v47');
+      if (line && track?.album) line.textContent = `${track.artist || track.channel} · ${track.album}`;
+    });
+  })(renderMusicSearchResults);
   const albumCache = new WeakMap();
   function albumRows(album) {
     if (!album?.rawTracks) return [];
@@ -244,7 +330,8 @@
   toolbar.append(chooseButton, selectedCount, queueChosen);
   id('musicGenreChips').before(toolbar);
   const heroCopy = document.querySelector('#viewMusic .music-hero-content > p');
-  if (heroCopy) heroCopy.textContent = 'Search the included v90 catalogue. Queue the songs you want, then play them from Collection.';
+  if (heroCopy) heroCopy.textContent = 'Search YouTube Music when connected; the included v90 catalogue is your fallback. Download songs to this device, then play them from Collection.';
+  if (id('musicQuery')) id('musicQuery').placeholder = 'Search YouTube Music or the included catalogue';
   const genreTools = node('div', 'om-select-tools');
   const genreChoose = button('Select songs', () => chooseButton.click(), 'secondary');
   const genreQueue = button('Queue selection', () => queueChosen.click(), 'primary');
@@ -273,12 +360,15 @@
     }
   }
   const instant = find.wire(id('musicQuery'), {
-    search: async query => findLocal(await loadMusicAlbumCatalogV63(), query, 7),
+    search: query => searchMusicFind(query, 7),
     visible: () => state.view === 'music' && page === 'find',
     artwork: safeArtwork,
     activate: (kind, hit) => {
-      if (kind === 'song') playMusicList([hit.track], 0);
-      else {
+      if (kind === 'song') {
+        const track = recording(hit.track);
+        if (track?.source) addTrack(track);
+        else playMusicList([hit.track], 0);
+      } else {
         const query = kind === 'artist' ? hit.name : `${hit.title} ${hit.artist}`;
         id('musicQuery').value = query;
         searchMusic(query, 'audio');
@@ -286,8 +376,53 @@
     },
     render: syncFind,
   });
-  const submitFind = searchMusic;
-  searchMusic = (...args) => { instant.close(); return submitFind(...args); };
+  const originalSearchMusic = searchMusic;
+  let submitFindSequence = 0;
+  searchMusic = async (...args) => {
+    instant.close();
+    const input = id('musicQuery'), query = clean(args[0] || input?.value, 130);
+    if (query.length < 2) return originalSearchMusic(...args);
+    const ticket = ++submitFindSequence, current = () => ticket === submitFindSequence
+      && queryKey(input?.value) === queryKey(query);
+    const pane = id('musicSearchPane'), home = id('musicRows'), message = id('musicMsg');
+    const meta = id('musicSearchMeta'), go = id('musicGo'), clear = id('musicClear');
+    const oldLabel = go?.textContent;
+    if (pane) pane.hidden = false;
+    if (home) home.hidden = true;
+    if (clear) clear.hidden = false;
+    musicSearchSkeleton();
+    if (message) message.textContent = 'Searching YouTube Music…';
+    if (meta) meta.textContent = '';
+    if (go) { go.disabled = true; go.textContent = 'Searching…'; setMusicElementLoading(go, true, 'Searching'); }
+    try {
+      const result = await searchMusicFind(query, 30);
+      if (!current()) return result.songs;
+      const grid = id('musicTorrGrid');
+      if (result.source === 'youtube_music') {
+        const genre = inferSearchGenre(query, result.songs);
+        const rows = result.songs.map(item => ({...item, genre:inferMusicGenre(item, '') || genre}));
+        if (grid) grid.className = 'music-results-v47';
+        renderMusicSearchResults(rows, 'audio', genre);
+      } else {
+        const catalogue = musicAlbumCatalogV63 || await loadMusicAlbumCatalogV63();
+        if (!current()) return result.songs;
+        musicSearchStateV63 = result;
+        renderMusicStructuredSearchV63(result, catalogue);
+      }
+      if (current()) showFindSource(query);
+      return result.songs;
+    } catch (error) {
+      if (!current()) return [];
+      const reason = friendlyMusicError(error?.message || error);
+      if (meta) meta.textContent = 'Could not load';
+      if (message) message.textContent = reason;
+      const grid = id('musicTorrGrid');
+      if (grid) grid.innerHTML = `<div class="music-library-empty-v47" style="min-height:220px"><span>!</span><strong>Search could not finish</strong><small>${esc(reason)}</small></div>`;
+      return [];
+    } finally {
+      if (ticket === submitFindSequence && go) { setMusicElementLoading(go, false); go.disabled = false; go.textContent = oldLabel || 'Search'; }
+    }
+  };
   id('musicClear').addEventListener('click', instant.close);
 
   const artwork = track => {

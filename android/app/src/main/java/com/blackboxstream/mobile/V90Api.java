@@ -25,6 +25,7 @@ final class V90Api {
     private final SharedPreferences prefs;
     private final V90Online online;
     private final PreparedMusic music;
+    private final boolean musicPlaybackEnabled;
     private final ExecutorService resolver = Executors.newFixedThreadPool(2);
     private final Map<String, Resolve> jobs = new LinkedHashMap<>();
     private volatile String key;
@@ -47,14 +48,19 @@ final class V90Api {
     }
 
     V90Api(Context context) {
-        this(context, PreparedMusic.builtIn(context.getApplicationContext()));
+        this(context, PreparedMusic.builtIn(context.getApplicationContext()), true);
     }
 
     V90Api(Context context, PreparedMusic music) {
+        this(context, music, music != null);
+    }
+
+    V90Api(Context context, PreparedMusic music, boolean musicPlaybackEnabled) {
         app = context.getApplicationContext(); db = LibraryStore.get(app);
         prefs = app.getSharedPreferences("catalogue", Context.MODE_PRIVATE);
         key = prefs.getString("key", ""); online = new V90Online();
         this.music = music;
+        this.musicPlaybackEnabled = musicPlaybackEnabled;
     }
 
     void close() {
@@ -64,10 +70,10 @@ final class V90Api {
         if (music != null) music.close();
     }
 
-    File preparedAudio(String id) { return closed || expired() || music == null ? null : music.read(id); }
+    File preparedAudio(String id) { return closed || expired() || !musicPlaybackEnabled || music == null ? null : music.read(id); }
 
     ProgressiveMusicAudio.Read playingAudio(String id, String token, String range) {
-        return closed || expired() || music == null ? null : music.readStream(id, token, range);
+        return closed || expired() || !musicPlaybackEnabled || music == null ? null : music.readStream(id, token, range);
     }
 
     static boolean expired() { return System.currentTimeMillis() >= EXPIRES_AT; }
@@ -124,7 +130,8 @@ final class V90Api {
                 if (music == null) return fail(501, "Provider Music search needs the bundled helper.");
                 return ok(new JSONObject().put("results", music.searchSongs(query)));
             }
-            if (music == null && path.startsWith("/api/mobile/music-helper")) return fail(404, "Music uses the offline download queue in this build.");
+            if (!musicPlaybackEnabled && path.startsWith("/api/mobile/music-helper"))
+                return fail(404, "Music uses the offline download queue in this build.");
             if (get && path.equals("/api/mobile/music-helper")) return ok(music.state());
             if (get && path.equals("/api/mobile/music-helper/await"))
                 return ok(music.awaitSelection(param(uri, "key", ""), "1".equals(param(uri, "saved", ""))));

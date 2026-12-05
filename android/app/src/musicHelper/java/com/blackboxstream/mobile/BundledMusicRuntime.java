@@ -39,6 +39,7 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
     private static final int SOURCE_HINT_LIMIT = 128;
     private static final int OUTPUT_LIMIT = 64 * 1024;
     private static final Object SOURCE_HINT_LOCK = new Object();
+    private static final Object RUNTIME_SETUP_LOCK = new Object();
     private final Context app;
     private final File root, nativeDir, script, searchRuntimeZip, searchPackages;
     private final AtomicFile sourceHints;
@@ -119,7 +120,11 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         scratch.delete();
     }
 
-    private synchronized void start() throws Exception {
+    private void start() throws Exception {
+        synchronized (RUNTIME_SETUP_LOCK) { startLocked(); }
+    }
+
+    private synchronized void startLocked() throws Exception {
         if (ready) return;
         Log.i("BlackBoxMusic", "Initializing packaged v90 helper");
         YoutubeDL.getInstance().init(app);
@@ -168,7 +173,11 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         return actual.toString();
     }
 
-    private synchronized void installSearchRuntime() throws Exception {
+    private void installSearchRuntime() throws Exception {
+        synchronized (RUNTIME_SETUP_LOCK) { installSearchRuntimeLocked(); }
+    }
+
+    private synchronized void installSearchRuntimeLocked() throws Exception {
         if (!root.isDirectory() && !root.mkdirs()) throw new IOException("Music helper storage is unavailable.");
         if (!matchesSearchRuntime(searchRuntimeZip)) {
             File tmpZip = new File(root, "ytmusicapi-runtime.new");
@@ -317,7 +326,7 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
             execute(control, scratch, false, progress, null, options.toArray(new String[0]));
             return new PreparedMusic.Result(audio, "");
         }
-        if (!directId.isEmpty() && !pcFixture) {
+        if (!directId.isEmpty() && !directId.equals(excludedSource) && !pcFixture) {
             if (test != null) test.choose("fixed test source", directId);
             if (!offline) {
                 int min = Math.max(1, track.seconds - 6);

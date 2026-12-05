@@ -196,6 +196,8 @@ final class PreparedMusic implements AutoCloseable {
             if (closed) throw new IOException("The Music helper is closing.");
             current = runtime;
         }
+        if (network != null && network.current() == Link.OFFLINE)
+            throw new IOException("Music provider search needs an Internet connection.");
         return current == null ? new JSONArray() : current.searchSongs(query);
     }
 

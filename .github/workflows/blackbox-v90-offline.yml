@@ -14,6 +14,10 @@ on:
         description: Compare a fresh Espresso save in full v90 Find and the archived-helper pilot (no upload)
         type: boolean
         default: false
+      verify_live_search:
+        description: Test offline.resolve spelling correction, in-app download, offline playback, and catalogue fallback (combine with publish_apk to upload the APK)
+        type: boolean
+        default: false
       pilot_only:
         description: In a live trial, run only the original-helper control (do not retry full v90)
         type: boolean
@@ -24,16 +28,18 @@ on:
       - 'android/app/**'
       - 'android/vendor/**'
       - 'android/tests/test_catalogue_music.py'
+      - 'android/tests/test_music_search.py'
       - 'android/tests/MusicBudgetChecks.java'
       - 'android/tests/test_offline_find.cjs'
       - 'android/tests/test_pc_offline_selection.cjs'
+      - 'android/tests/test_android_music_search.cjs'
       - '.github/ci/smoke_v90_offline.py'
       - '.github/ci/verify_blackbox_v90_helper.py'
       - '.github/workflows/blackbox-v90-offline.yml'
 permissions:
   contents: read
 concurrency:
-  group: blackbox-v90-offline-${{ github.ref }}-${{ inputs.verify_live_catalogue && 'live' || inputs.publish_download_test && 'download-test' || inputs.publish_apk && 'publish' || 'fixtures' }}
+  group: blackbox-v90-offline-${{ github.ref }}-${{ inputs.verify_live_search && 'live-search' || inputs.verify_live_catalogue && 'live' || inputs.publish_download_test && 'download-test' || inputs.publish_apk && 'publish' || 'fixtures' }}
   cancel-in-progress: true
 jobs:
   offline:
@@ -41,16 +47,21 @@ jobs:
     timeout-minutes: 25
     env:
       GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx3g
-      APK_PACKAGE: ${{ inputs.publish_download_test && 'com.blackboxstream.mobile.offline.diagnostic4' || inputs.publish_apk && 'com.blackboxstream.mobile.offline.resolve' || 'com.blackboxstream.mobile.offline.desktop' }}
+      APK_PACKAGE: ${{ inputs.publish_download_test && 'com.blackboxstream.mobile.offline.diagnostic4' || inputs.verify_live_search && 'com.blackboxstream.mobile.offline.resolve' || inputs.publish_apk && 'com.blackboxstream.mobile.offline.resolve' || 'com.blackboxstream.mobile.offline.desktop' }}
       ARTIFACT_NAME: ${{ inputs.publish_download_test && 'BlackBox-Stream-v90-Download-Test-4-ARM64' || inputs.publish_apk && 'BlackBox-Stream-v90-Offline-1.5.11-ARM64' || 'BlackBox-Stream-v90-Offline-test-only' }}
       APK_VERSION: ${{ inputs.publish_download_test && '1.5.11-download-test.4' || '1.5.11-offline' }}
       APK_VERSION_CODE: ${{ inputs.publish_download_test && '26' || '25' }}
       APK_LABEL: 'Black Box'
     steps:
       - name: Verify the selected build mode
-        if: ${{ inputs.publish_download_test && (inputs.publish_apk || inputs.verify_live_catalogue) }}
+        if: ${{ inputs.publish_download_test && (inputs.publish_apk || inputs.verify_live_catalogue || inputs.verify_live_search) }}
         run: |
           echo '::error::Choose just publish_download_test for the diagnostic build.'
+          exit 1
+      - name: Keep live search verification isolated
+        if: ${{ inputs.verify_live_search && inputs.verify_live_catalogue }}
+        run: |
+          echo '::error::Choose either verify_live_search or verify_live_catalogue.'
           exit 1
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -70,9 +81,12 @@ jobs:
         run: |
           (cd android/vendor && sha256sum -c ytdlp.sha256)
           (cd android/app/src/main/assets/v90 && sha256sum -c ../../../../../V90-ASSETS.sha256)
+          node --check android/app/src/offlineMusic/assets/v90-offline/offline-find.js
           node --check android/app/src/offlineMusic/assets/v90-offline/offline-music.js
-          node --test android/tests/test_offline_find.cjs android/tests/test_pc_offline_selection.cjs
+          node --test android/tests/test_offline_find.cjs android/tests/test_pc_offline_selection.cjs android/tests/test_android_music_search.cjs
           python3 -B android/tests/test_catalogue_music.py
+          python3 -B android/tests/test_music_search.py
+          python3 -m py_compile .github/ci/smoke_v90_offline.py
           budget="$RUNNER_TEMP/offline-budget-check"
           mkdir -p "$budget"
           javac -d "$budget" android/app/src/main/java/com/blackboxstream/mobile/MusicPreparationBudget.java android/tests/MusicBudgetChecks.java
@@ -82,7 +96,7 @@ jobs:
         run: |
           log=$(mktemp)
           if ! (cd android && gradle :app:assembleRelease --no-daemon --console=plain -PbbxOfflineMusic=true \
-              -PbbxOfflineSideBySide=${{ inputs.publish_apk && 'true' || 'false' }} \
+              -PbbxOfflineSideBySide=${{ inputs.publish_apk && 'true' || inputs.verify_live_search && 'true' || 'false' }} \
               -PbbxOfflineDownloadTest=${{ inputs.publish_download_test && 'true' || 'false' }}) > "$log" 2>&1; then
             tail -80 "$log"
             detail=$(grep -A5 -E 'error:|What went wrong:' "$log" | head -c 2000 || true)
@@ -128,7 +142,8 @@ jobs:
       - name: Build the x86 v90 sibling and install audio verification tools
         run: |
           log=$(mktemp)
-          if ! (cd android && gradle :app:assembleDebug --no-daemon --console=plain -PbbxOfflineMusic=true -PbbxHelperAbi=x86_64) > "$log" 2>&1; then
+          if ! (cd android && gradle :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon --console=plain -PbbxOfflineMusic=true \
+              -PbbxOfflineSideBySide=${{ inputs.verify_live_search && 'true' || 'false' }} -PbbxHelperAbi=x86_64) > "$log" 2>&1; then
             tail -80 "$log"
             detail=$(grep -A5 -E 'error:|What went wrong:' "$log" | head -c 2000 || true)
             printf '::error::%s\n' "${detail//$'\n'/' / '}"
@@ -153,7 +168,7 @@ jobs:
           fi
           cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/v90-side-by-side-debug.apk"
       - name: Build the 1.5.4 x86 reference with the same CI debug signer
-        if: ${{ !inputs.verify_live_catalogue }}
+        if: ${{ !inputs.verify_live_catalogue && !inputs.verify_live_search }}
         run: |
           set -euo pipefail
           reference="$RUNNER_TEMP/v90-offline-reference"
@@ -181,7 +196,9 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -no-boot-anim -noaudio
           script: >-
             export PYTHONPATH=".github/ci:$RUNNER_TEMP/offline-tools";
-            if [ "${{ inputs.verify_live_catalogue }}" = true ]; then
+            if [ "${{ inputs.verify_live_search }}" = true ]; then
+            python3 -B -u .github/ci/smoke_v90_offline.py "$RUNNER_TEMP/v90-debug.apk" --live-search;
+            elif [ "${{ inputs.verify_live_catalogue }}" = true ]; then
             python3 -B -u .github/ci/compare_v90_offline.py
             "$RUNNER_TEMP/v90-debug.apk" "$RUNNER_TEMP/pilot-live.apk" ${{ inputs.pilot_only && '--only-pilot' || '' }};
             else python3 -B -u .github/ci/smoke_v90_offline.py "$RUNNER_TEMP/v90-debug.apk"

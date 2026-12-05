@@ -659,6 +659,22 @@ public final class BlackBoxSmoke extends Instrumentation {
                         && "Rema & Selena Gomez".equals(credits.invoke(null, albumDuet)) && "Rema".equals(albumDuet.artist)
                         && "Rema".equals(credits.invoke(null, solo)) && "Rema".equals(credits.invoke(null, albumSolo))
                         && "Rema".equals(credits.invoke(null, unconfirmed)));
+
+        Class<?> entryType = Class.forName("com.blackboxstream.mobile.OfflineMusicLibrary$Entry");
+        java.lang.reflect.Constructor<?> entryConstructor = entryType.getDeclaredConstructor(JSONObject.class,
+                String.class, String.class, String.class, boolean.class, int.class, String.class);
+        entryConstructor.setAccessible(true);
+        java.lang.reflect.Field trackField = entryType.getDeclaredField("track"); trackField.setAccessible(true);
+        java.lang.reflect.Method identified = entryType.getDeclaredMethod("identified"); identified.setAccessible(true);
+        JSONObject providerSong = new JSONObject().put("ref", "youtube:abcDEF12345").put("title", "Odo")
+                .put("artist", "Kelvyn Boy").put("album", "").put("seconds", 0).put("source", "abcDEF12345");
+        Object queuedProviderSong = entryConstructor.newInstance(providerSong, "batch", "", "", false, 0, "");
+        PreparedMusic.Track queuedTrack = (PreparedMusic.Track) trackField.get(queuedProviderSong);
+        Object incompleteLocalSong = entryConstructor.newInstance(new JSONObject(providerSong.toString()).put("source", ""),
+                "batch", "", "", false, 0, "");
+        assertPass("A selected YouTube Music ID keeps a result queueable even when album and duration are absent",
+                "abcDEF12345".equals(queuedTrack.source) && Boolean.TRUE.equals(identified.invoke(queuedProviderSong))
+                        && Boolean.FALSE.equals(identified.invoke(incompleteLocalSong)));
     }
 
     private void verifyMusicBudget() throws Exception {

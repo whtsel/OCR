@@ -1,4 +1,4 @@
-/* Use one local catalogue index for both Android Find surfaces. No provider calls. */
+/* Search YouTube Music when connected; keep the included catalogue as a local fallback. */
 (() => {
   'use strict';
   const text = value => String(value || '').normalize('NFKD').toLowerCase()
@@ -76,6 +76,35 @@
     };
   }
 
+  function providerResult(query, rows, limit = 30) {
+    const matcher = window.bbxAndroidMusicSearch;
+    const candidates = Array.isArray(rows) ? rows : Array.isArray(rows?.results) ? rows.results : [];
+    const songs = matcher?.providerResults ? matcher.providerResults(query, candidates, limit) : [];
+    const seen = new Set(), artists = [];
+    for (const item of songs) {
+      const label = String(artist(item) || '').trim(), key = text(label);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      artists.push({name:label, key, albums:[], provider:'youtube_music'});
+    }
+    return {query, q:text(spelling(query)), artistExact:null, artists:artists.slice(0,8), albums:[],
+      exactTitleAlbums:[], exactAlbum:null, curatedHits:[], tracks:songs, songs, source:'youtube_music'};
+  }
+
+  async function hybrid(query, {local, provider, limit = 30} = {}) {
+    const fallbackPromise = Promise.resolve().then(() => local(query, limit))
+      .then(result => ({result}), error => ({error}));
+    if (typeof provider === 'function') {
+      try {
+        const result = providerResult(query, await provider(query), limit);
+        if (result.songs.length) return result;
+      } catch { /* A failed live search must never block included songs. */ }
+    }
+    const fallback = await fallbackPromise;
+    if (fallback.error) throw fallback.error;
+    return {...fallback.result, source:'catalogue'};
+  }
+
   // Keep the v90 suggestion styling and control roles, but use the same results as Search.
   function wire(input, {search, visible, artwork, activate, render}) {
     const element = (type, classes, copy) => {
@@ -126,7 +155,8 @@
       const copy = element('span', 'music-instant-copy-v76');
       const seconds = Math.round(Number(item.duration));
       const duration = seconds > 0 ? ` · ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}` : '';
-      copy.append(element('strong', '', label), element('small', '', kind === 'artist' ? `${item.albums.length} indexed releases`
+      copy.append(element('strong', '', label), element('small', '', kind === 'artist' ? item.provider === 'youtube_music'
+        ? 'YouTube Music artist result' : `${item.albums.length} indexed releases`
         : kind === 'album' ? `${item.artist} · ${item.rawTracks.length} tracks`
         : `${credits(item)}${item.album ? ` · ${item.album}` : ''}${duration}`));
       row.append(cover, copy);
@@ -142,16 +172,20 @@
       rows.push(row); panel.append(row);
     }
     async function populate(value, ticket) {
+      panel.replaceChildren(element('div', 'music-instant-empty-v76', 'Searching YouTube Music and the included catalogue…'));
+      panel.hidden = false; input.setAttribute('aria-expanded', 'true'); position();
       let result;
       try { result = await search(value); } catch { /* Find can still report a catalogue load error on submit. */ }
       if (ticket !== generation || !visible()) return;
       panel.replaceChildren(); rows = []; cursor = -1;
       input.removeAttribute('aria-activedescendant');
+      if (result?.source === 'youtube_music')
+        panel.append(element('div', 'music-instant-note-v76', 'YouTube Music results · use ↓ to add a song to Downloads.'));
       const groups = result ? [['ARTISTS', 'artist', result.artists.slice(0,5)], ['ALBUMS', 'album', result.albums.slice(0,7)],
         ['SONGS', 'song', result.songs.slice(0,7).map(track => ({track}))]] : [];
       for (const [label, kind, items] of groups) if (items.length) { heading(label); items.forEach(item => addRow(kind, item)); }
       if (!rows.length) panel.append(element('div', 'music-instant-empty-v76',
-        result ? 'No match in the included v90 catalogue.' : 'Could not open the included v90 catalogue.'));
+        result ? 'No match online or in the included v90 catalogue.' : 'Could not open the included v90 catalogue.'));
       panel.hidden = false; input.setAttribute('aria-expanded', 'true');
       position(); render();
     }
@@ -160,7 +194,7 @@
       const value = input.value.trim();
       if (!visible() || value.length < 2) return;
       const ticket = generation;
-      timer = setTimeout(() => populate(value, ticket), 80);
+      timer = setTimeout(() => populate(value, ticket), 320);
     }
     function choose(row) {
       close(); activate(row.dataset.kind, row._hit);
@@ -195,5 +229,5 @@
     return {close};
   }
 
-  window.BbxOfflineFind = {index, wire, credits};
+  window.BbxOfflineFind = {index, wire, credits, providerResult, hybrid};
 })();
