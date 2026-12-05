@@ -88,11 +88,13 @@ Dispatch with `publish_apk=true` to also check the separate installation and upl
 ARM64 APK. Controlled transfers exercise fresh search, the retry limit, pause/resume, and refusal handling. The emulator
 also checks playlist continuation behind Android Settings in airplane mode, system media
 Pause/Play, and cleanup on Stop. These tests do not verify live provider downloads on a phone.
-Dispatch the workflow with `verify_live_search=true` to build the `.offline.resolve` APK and test
-**Kelvin boy → Kelvyn Boy**, downloading the selected result into Collection, its exact source-ID
-retention across an app restart, offline playback, and the included-catalogue fallback after disconnecting.
-This opt-in check downloads and replays a real provider result. Combine it with
-`publish_apk=true` to also upload the signed `.offline.resolve` APK. Dispatch the workflow
+Dispatch the workflow with `verify_live_search=true` to build the `.offline.resolve` APK and search
+YouTube Music for **Blinding Lights by The Weeknd**. The smoke test downloads the selected result into
+Collection, checks its exact source ID across an app restart, replays it offline, and confirms the
+included-catalogue fallback after disconnecting. The offline regression tests separately cover the
+provider's **Kelvin boy → Kelvyn Boy** correction and catalogue fallback. This opt-in check downloads
+and replays a real provider result. Combine it with `publish_apk=true` to also upload the signed
+`.offline.resolve` APK. Dispatch the workflow
 with `verify_live_catalogue=true` to compare a fresh **Espresso** save from the original Find
 with a fresh save in the archived-helper pilot. They run on the same x86 emulator without preseeded
 files or account credentials. Full v90 searches by artist and title; the pilot calls the archived

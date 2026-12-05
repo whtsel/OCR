@@ -81,10 +81,15 @@ def wait(js, check, note, seconds=20, accept=bool):
         if accept(result):
             return result
         time.sleep(.28)
-    state = js("(()=>{const l=JSON.parse(window.OfflineMusic?.library()||'{}');return JSON.stringify({"
-               "view:window.__BBX_STATE__?.view,connected:l.connected,collection:document.querySelector('#om-collection-count')?.textContent,"
-               "lists:l.playlists?.map(p=>p.name),queue:l.tracks?.slice(0,4).map(t=>[t.title,t.state,t.reason]),"
-               "player:window.OfflineMusic&&JSON.parse(OfflineMusic.player())})})()")
+    state = js("(()=>{const l=JSON.parse(window.OfflineMusic?.library()||'{}'),grid=document.querySelector('#musicTorrGrid');"
+               "return JSON.stringify({view:window.__BBX_STATE__?.view,connected:l.connected,"
+               "collection:document.querySelector('#om-collection-count')?.textContent,lists:l.playlists?.map(p=>p.name),"
+               "queue:l.tracks?.slice(0,4).map(t=>[t.title,t.state,t.reason]),player:window.OfflineMusic&&JSON.parse(OfflineMusic.player()),"
+               "find:{query:document.querySelector('#musicQuery')?.value,message:document.querySelector('#musicMsg')?.textContent,"
+               "meta:document.querySelector('#musicSearchMeta')?.textContent,"
+               "instant:document.querySelector('#musicInstantV76')?.textContent.slice(0,260),"
+               "results:[...(grid?.querySelectorAll('.music-result-v47')||[])].slice(0,5).map(c=>({"
+               "title:c._omTrack?.title,artist:c._omTrack?.artist,hasSource:!!c._omTrack?.source,text:c.textContent.slice(0,120)}))}})})()")
     raise RuntimeError(f'{note}: {state}')
 
 
@@ -346,7 +351,7 @@ def check_find(js):
         raise RuntimeError('Presentation changed the durable queue identity')
     js(f"OfflineMusic.queue('remove',{json.dumps(row['key'])})")
     query(js, 'zzzz no such recording')
-    wait(js, "document.querySelector('#musicMsg').textContent.includes('No match in the included v90 catalogue')"
+    wait(js, "document.querySelector('#musicMsg').textContent.includes('No match online or in the included v90 catalogue')"
              " && !document.querySelector('#musicTorrGrid [data-om-track]')", 'Find substituted for a missing catalogue entry')
     click(js, '#musicClear')
     print('::notice::PASS instant and submitted Find keep curated singles and both Calm Down editions, without altering Downloads keys')
@@ -1030,7 +1035,7 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
 
 
 def live_search_trial(apk, package=SIDE_PKG):
-    """Download a corrected YouTube Music result in offline.resolve and replay it offline."""
+    """Download a selected YouTube Music result in offline.resolve and replay it offline."""
     p11.adb('install', '-r', apk, timeout=100)
     airplane(False)
     queued_key = ''
@@ -1039,22 +1044,24 @@ def live_search_trial(apk, package=SIDE_PKG):
             open_music(js)
             wait(js, 'JSON.parse(OfflineMusic.library()).connected===true', 'No Android Internet transport for live Find')
             click(js, '#om-tab-find')
-            query(js, 'Kelvin boy', submit=False)
+            query(js, 'Blinding Lights The Weeknd', submit=False)
             wait(js, "(()=>{const panel=document.querySelector('#musicInstantV76');"
-                     "return !!panel && !panel.hidden && /Kelvyn Boy/i.test(panel.textContent)})()",
-                 'Instant Find did not show YouTube Music spelling-corrected suggestions', 75)
+                     "return !!panel && !panel.hidden && /Blinding Lights/i.test(panel.textContent)"
+                     " && /The Weeknd/i.test(panel.textContent)})()",
+                 'Instant Find did not show the live Blinding Lights result for The Weeknd', 75)
             click(js, '#musicGo')
             search_hit = "(()=>{const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
-            search_hit += "const matches=cards.filter(item=>/kelvyn boy/i.test(item.textContent)"
+            search_hit += "const matches=cards.filter(item=>/the weeknd/i.test(item.textContent)"
+            search_hit += " && /blinding lights/i.test(item._omTrack?.title||'')"
             search_hit += " && /^[A-Za-z0-9_-]{11}$/.test(item._omTrack?.source||''));"
-            search_hit += "const card=matches.find(item=>window.bbxAndroidMusicSearch.normalize(item._omTrack.title)==='odo')||matches[0];"
+            search_hit += "const card=matches[0];"
             search_hit += "return card?{title:card._omTrack.title,artist:card._omTrack.artist,source:card._omTrack.source,"
             search_hit += "ref:card._omTrack.ref}:null})()"
             hit = wait(js, "(()=>{const note=document.querySelector('#musicTorrGrid .music-provider-note-v63');"
                           "return !!note?.textContent.includes('YouTube Music matches') && "
                           "!!(document.querySelector('#musicSearchMeta')?.textContent||'').match(/Kelvyn Boy/i) && "
                           + search_hit + "})()",
-                       'YouTube Music did not correct Kelvin boy to Kelvyn Boy in offline Find', 75,
+                       'YouTube Music did not return a source-ID-backed Blinding Lights result for The Weeknd', 75,
                        accept=lambda value: isinstance(value, dict) and bool(value.get('source')))
             expected = f'youtube:{hit["source"]}'
             if hit['ref'] != expected or not re.fullmatch(r'[A-Za-z0-9_-]{11}', hit['source']):

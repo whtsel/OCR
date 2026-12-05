@@ -15,7 +15,7 @@ on:
         type: boolean
         default: false
       verify_live_search:
-        description: Test offline.resolve spelling correction, in-app download, offline playback, and catalogue fallback (combine with publish_apk to upload the APK)
+        description: Test live YouTube Music search, in-app download, offline playback, and catalogue fallback (combine with publish_apk to upload the APK)
         type: boolean
         default: false
       pilot_only:
