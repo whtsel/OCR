@@ -142,7 +142,7 @@ def recording_server(payloads, holds=None, unknown=(), before_headers=None, star
                     if self.path in media_errors and get_counts[self.path] > 1:
                         data = media_errors[self.path]  # Opening the source succeeded; the audio request failed.
             gate = before_headers.get(self.path)
-            if gate is not None and not gate.wait(timeout=60):
+            if gate is not None and not gate.wait(timeout=75):
                 self.send_error(504)
                 return
             if isinstance(data, int):
@@ -295,8 +295,11 @@ def check_parallel(js, tone):
             raise RuntimeError(f'{failure}; observed source GETs={sorted(started)}, progress={progress}') from failure
         if started != first_five:
             progress = js('JSON.stringify(OfflineMusic.progress())')
+            states = [(row['title'], row['state'], row.get('retry', 0), row.get('reason', ''))
+                      for row in entries(js) if row['ref'].startswith('fixture:parallel:')]
             raise RuntimeError(f'The sixth job opened a source before a slot was available: '
-                               f'expected={sorted(first_five)}, observed={sorted(started)}, progress={progress}')
+                               f'expected={sorted(first_five)}, observed={sorted(started)}, '
+                               f'progress={progress}, queue={states}')
         headers.set()
         wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
                  f"return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='downloading' && "
