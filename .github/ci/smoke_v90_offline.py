@@ -263,19 +263,19 @@ def check_parallel(js, tone):
             js(f"OfflineMusic.queue('remove',{json.dumps(track['key'])})")
     click(js, '#om-tab-downloads')
     wait(js, 'JSON.parse(OfflineMusic.library()).connected===false', 'The reconnect test did not begin offline')
+    # Pause before adding fixtures: connectivity callbacks can otherwise start a helper
+    # between the offline snapshot and pause, before its listing/server are ready.
+    js("OfflineMusic.queue('pause','')")
+    if not js("JSON.parse(OfflineMusic.library()).paused"):
+        raise RuntimeError('The fixture queue did not pause before setup')
     tracks = [dict(ref=f'fixture:parallel:{k}', title=f'Parallel fixture {k}', artist='Fixture artist',
                    album='Synthetic AAC album', seconds=TRACKS[ESPRESSO][1], number=k, total=6) for k in range(1, 7)]
     request = json.dumps(dict(tracks=tracks, label='Parallel fixture downloads'))
     js(f"OfflineMusic.queue('enqueue',{json.dumps(request)})")
     rows = [t for t in entries(js) if t['ref'].startswith('fixture:parallel:')]
     keys = [t['key'] for t in rows]
-    if len(keys) != 6 or any(t['state'] != 'offline' for t in rows):
-        raise RuntimeError('Six controlled jobs did not wait for an Internet connection')
-    # Hold jobs while the emulator transitions from offline to a metered link. Otherwise
-    # the queue can begin opening sources before the test's network setup returns.
-    js("OfflineMusic.queue('pause','')")
-    if not js("JSON.parse(OfflineMusic.library()).paused"):
-        raise RuntimeError('The fixture queue did not pause before network setup')
+    if len(keys) != 6 or any(t['state'] != 'paused' for t in rows):
+        raise RuntimeError('Six controlled jobs did not remain paused during fixture setup')
     if js("/Wi-Fi by default|Use mobile data/.test(document.querySelector('#offline-downloads').textContent)"):
         raise RuntimeError('Obsolete Wi-Fi/mobile download controls still in the UI')
     paths = []
