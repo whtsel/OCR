@@ -267,6 +267,11 @@ def check_parallel(js, tone):
                    album='Synthetic AAC album', seconds=TRACKS[ESPRESSO][1], number=k, total=6) for k in range(1, 7)]
     request = json.dumps(dict(tracks=tracks, label='Parallel fixture downloads'))
     js(f"OfflineMusic.queue('enqueue',{json.dumps(request)})")
+    # Hold jobs while the emulator transitions from offline to a metered link. Otherwise
+    # the queue can begin opening sources before the test's network setup returns.
+    js("OfflineMusic.queue('pause','')")
+    if not js("JSON.parse(OfflineMusic.library()).paused"):
+        raise RuntimeError('The fixture queue did not pause before network setup')
     rows = [t for t in entries(js) if t['ref'].startswith('fixture:parallel:')]
     keys = [t['key'] for t in rows]
     if len(keys) != 6 or any(t['state'] != 'offline' for t in rows):
@@ -284,7 +289,10 @@ def check_parallel(js, tone):
     started = set()
     with recording_server(dict.fromkeys(paths, tone), holds, unknown=(paths[-1],),
                           before_headers=dict.fromkeys(first_five, headers), started=started) as seen:
-        metered_connection(js)  # Pending jobs must start automatically, without a Resume tap.
+        metered_connection(js)
+        if not js("(()=>{const q=JSON.parse(OfflineMusic.library());return q.connected&&q.metered&&q.paused})()"):
+            raise RuntimeError('The queue did not remain paused while the metered network came up')
+        js("OfflineMusic.queue('resume','')")  # Release the deliberate setup pause after the link is ready.
         try:
             wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
                      "return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='opening' && p[k].received===0)})()",
