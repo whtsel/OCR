@@ -292,7 +292,10 @@ def check_parallel(js, tone):
                  accept=lambda ready: ready and first_five.issubset(started))
         except RuntimeError as failure:
             progress = js('JSON.stringify(OfflineMusic.progress())')
-            raise RuntimeError(f'{failure}; observed source GETs={sorted(started)}, progress={progress}') from failure
+            states = [(row['title'], row['state'], row.get('retry', 0), row.get('reason', ''))
+                      for row in entries(js) if row['ref'].startswith('fixture:parallel:')]
+            raise RuntimeError(f'{failure}; observed source requests={sorted(started)}, '
+                               f'transfers={sorted(seen)}, progress={progress}, queue={states}') from failure
         if started != first_five:
             progress = js('JSON.stringify(OfflineMusic.progress())')
             states = [(row['title'], row['state'], row.get('retry', 0), row.get('reason', ''))
