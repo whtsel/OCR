@@ -665,6 +665,7 @@ public final class BlackBoxSmoke extends Instrumentation {
                 String.class, String.class, String.class, boolean.class, int.class, String.class);
         entryConstructor.setAccessible(true);
         java.lang.reflect.Field trackField = entryType.getDeclaredField("track"); trackField.setAccessible(true);
+        java.lang.reflect.Field infoField = entryType.getDeclaredField("info"); infoField.setAccessible(true);
         java.lang.reflect.Method identified = entryType.getDeclaredMethod("identified"); identified.setAccessible(true);
         JSONObject providerSong = new JSONObject().put("ref", "youtube:abcDEF12345").put("title", "Odo")
                 .put("artist", "Kelvyn Boy").put("album", "").put("seconds", 0).put("source", "abcDEF12345");
@@ -672,9 +673,10 @@ public final class BlackBoxSmoke extends Instrumentation {
         PreparedMusic.Track queuedTrack = (PreparedMusic.Track) trackField.get(queuedProviderSong);
         Object incompleteLocalSong = entryConstructor.newInstance(new JSONObject(providerSong.toString()).put("source", ""),
                 "batch", "", "", false, 0, "");
-        assertPass("A selected YouTube Music ID keeps a result queueable even when album and duration are absent",
+        JSONObject localInfo = (JSONObject) infoField.get(incompleteLocalSong);
+        assertPass("A selected YouTube Music ID keeps a result queueable, while legacy rows stay unchanged",
                 "abcDEF12345".equals(queuedTrack.source) && Boolean.TRUE.equals(identified.invoke(queuedProviderSong))
-                        && Boolean.FALSE.equals(identified.invoke(incompleteLocalSong)));
+                        && Boolean.FALSE.equals(identified.invoke(incompleteLocalSong)) && !localInfo.has("source"));
     }
 
     private void verifyMusicBudget() throws Exception {

@@ -104,10 +104,12 @@ final class OfflineMusicLibrary {
             String ref = text(row, "ref", 630), source = text(row, "source", 11);
             if (ref.isEmpty()) throw new JSONException("Missing recording identity");
             if (!source.isEmpty() && !PreparedMusic.videoId(source)) throw new JSONException("Invalid selected Music source");
-            return new JSONObject().put("ref", ref).put("title", text(row, "title", 240)).put("artist", text(row, "artist", 240))
+            JSONObject cleaned = new JSONObject().put("ref", ref).put("title", text(row, "title", 240)).put("artist", text(row, "artist", 240))
                     .put("album", text(row, "album", 240)).put("albumArtist", text(row, "albumArtist", 240))
-                    .put("albumId", text(row, "albumId", 100)).put("art", text(row, "art", 400)).put("source", source)
-                    .put("seconds", Math.max(0, Math.min(PreparedMusic.MAX_SECONDS, row.optInt("seconds"))))
+                    .put("albumId", text(row, "albumId", 100)).put("art", text(row, "art", 400));
+            // Keep legacy offline rows byte-for-byte compatible when no provider ID was selected.
+            if (!source.isEmpty()) cleaned.put("source", source);
+            return cleaned.put("seconds", Math.max(0, Math.min(PreparedMusic.MAX_SECONDS, row.optInt("seconds"))))
                     .put("disc", Math.max(1, Math.min(100, row.optInt("disc", 1))))
                     .put("number", Math.max(0, Math.min(10000, row.optInt("number"))))
                     .put("total", Math.max(0, Math.min(MAX_BATCH, row.optInt("total"))));
