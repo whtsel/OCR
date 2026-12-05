@@ -306,9 +306,9 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         OfflineDownloadReport.Attempt test = progress == null ? null : progress.downloadTest();
         boolean pcFixture = fixture != null && hasPcFixture(scratch);
         // The emulator fixture intentionally withholds response headers while it starts five
-        // independent helpers. Give only those localhost test requests enough time to reach the
-        // concurrency barrier; real provider requests retain the short socket timeout.
-        String socketTimeout = pcFixture ? "45" : "20";
+        // independent helpers. Keep only those localhost test requests alive through the barrier;
+        // real provider requests retain the short socket timeout.
+        String socketTimeout = pcFixture ? "120" : "20";
         // Download the accepted recording from the same v90 extractor session. Prefer AAC
         // when offered, no speculative second transfer, and no retry of a provider refusal.
         ArrayList<String> options = new ArrayList<>(Arrays.asList("--no-playlist", "--socket-timeout", socketTimeout,

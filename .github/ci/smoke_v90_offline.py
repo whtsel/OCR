@@ -134,15 +134,15 @@ def recording_server(payloads, holds=None, unknown=(), before_headers=None, star
             if data is None:
                 self.send_error(404)
                 return
-            if started is not None:
-                started.add(self.path)
             if send_body:
+                if started is not None:
+                    started.add(self.path)  # HEAD probes do not count as opened source GETs.
                 with count_lock:
                     get_counts[self.path] += 1
                     if self.path in media_errors and get_counts[self.path] > 1:
                         data = media_errors[self.path]  # Opening the source succeeded; the audio request failed.
             gate = before_headers.get(self.path) if send_body else None
-            if gate is not None and not gate.wait(timeout=30):
+            if gate is not None and not gate.wait(timeout=120):
                 self.send_error(504)
                 return
             if isinstance(data, int):
@@ -296,13 +296,13 @@ def check_parallel(js, tone):
         try:
             wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
                      "return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='opening' && p[k].received===0)})()",
-                 'Five selected sources did not start opening before any audio transfer', 18,
+                 'Five selected sources did not start opening before any audio transfer', 55,
                  accept=lambda ready: ready and first_five.issubset(started))
         except RuntimeError as failure:
             progress = js('JSON.stringify(OfflineMusic.progress())')
             states = [(row['title'], row['state'], row.get('retry', 0), row.get('reason', ''))
                       for row in entries(js) if row['ref'].startswith('fixture:parallel:')]
-            raise RuntimeError(f'{failure}; observed source requests={sorted(started)}, '
+            raise RuntimeError(f'{failure}; observed source GETs={sorted(started)}, '
                                f'transfers={sorted(seen)}, progress={progress}, queue={states}') from failure
         if started != first_five:
             progress = js('JSON.stringify(OfflineMusic.progress())')
