@@ -141,8 +141,8 @@ def recording_server(payloads, holds=None, unknown=(), before_headers=None, star
                     get_counts[self.path] += 1
                     if self.path in media_errors and get_counts[self.path] > 1:
                         data = media_errors[self.path]  # Opening the source succeeded; the audio request failed.
-            gate = before_headers.get(self.path)
-            if gate is not None and not gate.wait(timeout=75):
+            gate = before_headers.get(self.path) if send_body else None
+            if gate is not None and not gate.wait(timeout=30):
                 self.send_error(504)
                 return
             if isinstance(data, int):
@@ -288,7 +288,7 @@ def check_parallel(js, tone):
         try:
             wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
                      "return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='opening' && p[k].received===0)})()",
-                 'Five selected sources did not start opening before any audio transfer', 55,
+                 'Five selected sources did not start opening before any audio transfer', 18,
                  accept=lambda ready: ready and first_five.issubset(started))
         except RuntimeError as failure:
             progress = js('JSON.stringify(OfflineMusic.progress())')
