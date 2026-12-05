@@ -270,19 +270,18 @@ def check_parallel(js, tone):
         raise RuntimeError('The fixture queue did not pause before setup')
     tracks = [dict(ref=f'fixture:parallel:{k}', title=f'Parallel fixture {k}', artist='Fixture artist',
                    album='Synthetic AAC album', seconds=TRACKS[ESPRESSO][1], number=k, total=6) for k in range(1, 7)]
-    request = json.dumps(dict(tracks=tracks, label='Parallel fixture downloads'))
+    request = json.dumps(dict(tracks=tracks[:5], label='Parallel fixture downloads'))
     js(f"OfflineMusic.queue('enqueue',{json.dumps(request)})")
     rows = [t for t in entries(js) if t['ref'].startswith('fixture:parallel:')]
     keys = [t['key'] for t in rows]
-    if len(keys) != 6 or any(t['state'] != 'paused' for t in rows):
-        raise RuntimeError('Six controlled jobs did not remain paused during fixture setup')
+    if len(keys) != 5 or any(t['state'] != 'paused' for t in rows):
+        raise RuntimeError('Five controlled jobs did not remain paused during fixture setup')
     if js("/Wi-Fi by default|Use mobile data/.test(document.querySelector('#offline-downloads').textContent)"):
         raise RuntimeError('Obsolete Wi-Fi/mobile download controls still in the UI')
-    paths = []
+    paths = [f'/PARALL{i:05d}.m4a' for i in range(1, 7)]
     for i, row in enumerate(rows, 1):
         video = f'PARALL{i:05d}'
         write_listing(row, [dict(id=video, title=row['title'], channel=row['artist'], duration=row['seconds'])])
-        paths.append(f'/{video}.m4a')
     gate, last_gate, headers = threading.Event(), threading.Event(), threading.Event()
     holds = {path: gate if i < 5 else last_gate for i, path in enumerate(paths)}
     first_five = set(paths[:5])
@@ -308,9 +307,24 @@ def check_parallel(js, tone):
             progress = js('JSON.stringify(OfflineMusic.progress())')
             states = [(row['title'], row['state'], row.get('retry', 0), row.get('reason', ''))
                       for row in entries(js) if row['ref'].startswith('fixture:parallel:')]
-            raise RuntimeError(f'The sixth job opened a source before a slot was available: '
+            raise RuntimeError(f'Unexpected source GETs before the five-job barrier: '
                                f'expected={sorted(first_five)}, observed={sorted(started)}, '
                                f'progress={progress}, queue={states}')
+        # Add the sixth only after five real source GETs are blocked at the barrier. This
+        # prevents a legitimate retry from consuming a released slot and looking like a
+        # concurrency-limit violation in a cumulative set of requested paths.
+        sixth = json.dumps(dict(tracks=[tracks[5]], label='Parallel fixture downloads'))
+        js(f"OfflineMusic.queue('enqueue',{json.dumps(sixth)})")
+        rows = [t for t in entries(js) if t['ref'].startswith('fixture:parallel:')]
+        keys = [t['key'] for t in rows]
+        if len(keys) != 6:
+            raise RuntimeError('The sixth controlled job was not queued')
+        write_listing(rows[-1], [dict(id='PARALL00006', title=rows[-1]['title'],
+                                     channel=rows[-1]['artist'], duration=rows[-1]['seconds'])])
+        if rows[-1]['state'] != 'queued' or paths[-1] in started:
+            progress = js('JSON.stringify(OfflineMusic.progress())')
+            raise RuntimeError(f'The sixth job did not wait while five sources occupied the queue: '
+                               f'sixth={rows[-1]["state"]}, sources={sorted(started)}, progress={progress}')
         headers.set()
         wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
                  f"return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='downloading' && "
