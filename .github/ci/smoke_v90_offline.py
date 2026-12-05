@@ -294,7 +294,9 @@ def check_parallel(js, tone):
             progress = js('JSON.stringify(OfflineMusic.progress())')
             raise RuntimeError(f'{failure}; observed source GETs={sorted(started)}, progress={progress}') from failure
         if started != first_five:
-            raise RuntimeError('The sixth job opened a source before a slot was available')
+            progress = js('JSON.stringify(OfflineMusic.progress())')
+            raise RuntimeError(f'The sixth job opened a source before a slot was available: '
+                               f'expected={sorted(first_five)}, observed={sorted(started)}, progress={progress}')
         headers.set()
         wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.progress()),keys={json.dumps(keys[:5])};"
                  f"return Object.keys(p).length===5 && keys.every(k=>p[k]?.phase==='downloading' && "
