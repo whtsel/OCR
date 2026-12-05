@@ -79,7 +79,7 @@ final class OfflineMusicLibrary {
         Entry(JSONObject row, String batch, String label, String failure, boolean complete, int autoRetries,
                 String excludedSource) throws JSONException {
             info = clean(row);
-            JSONObject spec = new JSONObject(info.toString());
+            JSONObject spec = new JSONObject(info.toString()).put("source", text(row, "source", 11));
             // A missing edition/duration is usable only when Find retained a selected provider song ID.
             track = new PreparedMusic.Track(spec, false);
             this.batch = batch; this.label = label; this.failure = failure; this.complete = complete;
