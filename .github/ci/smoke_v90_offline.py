@@ -938,8 +938,10 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
         for track in genre:
             js(f"OfflineMusic.queue('remove',{json.dumps(track['key'])})")
         # An in-place upgrade may preserve a user's paused-queue preference; this fixture
-        # asserts offline connectivity, not that unrelated preference.
+        # asserts offline connectivity, not that unrelated preference. Refresh the WebView's
+        # cached queue state too: the pause button toggles from that UI snapshot.
         js("OfflineMusic.queue('resume','')")
+        click(js, '#om-tab-downloads')
         retry_tracks = [
             dict(ref='fixture:retry:kwaku', title=KWAKU, artist='Black Sherif', album='Retry Fixture',
                  seconds=TRACKS[KWAKU][1], number=1, total=2),
@@ -948,6 +950,8 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
         ]
         retry_request = json.dumps(dict(tracks=retry_tracks, label='Retry fixtures'))
         js(f"OfflineMusic.queue('enqueue',{json.dumps(retry_request)})")
+        wait(js, "!document.querySelector('#om-pause').hidden && document.querySelector('#om-pause').textContent==='Pause queue'",
+             'The Downloads controls did not refresh the new offline queue')
         pending = entries(js)
         if [track['title'] for track in pending] != [KWAKU, ESPRESSO] or any(t['state'] != 'offline' for t in pending):
             raise RuntimeError(f'Synthetic retry recordings did not queue offline: {pending}')
