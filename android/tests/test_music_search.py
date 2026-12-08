@@ -1,10 +1,12 @@
 """Structured YouTube Music song and music-video source rows; no network, accounts, or audio."""
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 
 android = Path(__file__).resolve().parents[1]
 script = android / 'app/src/musicHelper/res/raw/music_search.py'
@@ -130,7 +132,7 @@ class TestMusicSearch(unittest.TestCase):
         ])
         self.assertEqual(search.normalize_song(row)['artwork'], 'https://lh3.googleusercontent.com/ytm-cover')
 
-    def test_bundled_runtime_imports_and_initializes_without_network(self):
+    def test_bundled_runtime_imports_initializes_and_warms_without_network(self):
         archive = android / 'vendor/ytmusicapi-runtime.zip'
         with tempfile.TemporaryDirectory() as folder:
             with zipfile.ZipFile(archive) as bundle:
@@ -171,6 +173,11 @@ class TestMusicSearch(unittest.TestCase):
                     calls.append((endpoint, body))
                     return response
                 client._send_request = send
+                with patch.object(requests.Session, 'request', side_effect=AssertionError('startup warmup made a provider request')):
+                    with patch.object(sys, 'argv', [str(script), 'yt-dlp', folder, '']):
+                        with patch.dict(os.environ, {'BBX_MUSIC_SEARCH_WARMUP':'1'}):
+                            self.assertEqual(search.main(), 0)
+
                 normalized_rows = search.search_songs(client, 'North Signal Quiet Signal', 1)
                 self.assertEqual(len(normalized_rows), 1)
                 self.assertEqual(normalized_rows[0]['sourceId'], 'QUIETSIGN01')

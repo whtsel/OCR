@@ -286,6 +286,31 @@ final class OfflineMusicLibrary {
                     playlists = new JSONArray(playlists.toString()).put(list);
                     break;
                 }
+                case "playlist-update": {
+                    JSONObject request = new JSONObject(value);
+                    String id = Entry.text(request, "id", 64), name = Entry.text(request, "name", 60);
+                    JSONArray keys = request.getJSONArray("keys");
+                    if (id.isEmpty() || name.isEmpty() || keys.length() > MAX_BATCH)
+                        return error("Name the playlist and select up to 120 saved songs.");
+                    java.util.Set<String> unique = new java.util.LinkedHashSet<>();
+                    for (int i = 0; i < keys.length(); i++) {
+                        String key = keys.getString(i);
+                        if (!key.matches("[a-f0-9]{64}")) return error("This playlist contains an invalid song.");
+                        if (saved(key) != null) unique.add(key);
+                    }
+                    JSONArray updated = new JSONArray();
+                    boolean found = false;
+                    for (int i = 0; i < playlists.length(); i++) {
+                        JSONObject list = playlists.optJSONObject(i);
+                        if (list != null && id.equals(list.optString("id"))) {
+                            updated.put(new JSONObject(list.toString()).put("name", name).put("keys", new JSONArray(unique)));
+                            found = true;
+                        } else if (list != null) updated.put(list);
+                    }
+                    if (!found) return error("This playlist is no longer available.");
+                    playlists = updated;
+                    break;
+                }
                 case "playlist-remove": {
                     JSONArray keep = new JSONArray();
                     for (int i = 0; i < playlists.length(); i++) {

@@ -70,6 +70,9 @@ final class V90Api {
         if (music != null) music.close();
     }
 
+    void warmMusicSearch() { if (!closed && music != null) music.warm(); }
+    boolean musicSearchReady() { return !closed && music != null && music.warmComplete(); }
+
     File preparedAudio(String id) { return closed || expired() || !musicPlaybackEnabled || music == null ? null : music.read(id); }
 
     ProgressiveMusicAudio.Read playingAudio(String id, String token, String range) {

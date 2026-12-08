@@ -88,6 +88,10 @@ public final class BlackBoxSmoke extends Instrumentation {
 
     private void verify() throws Exception {
         Context app = getTargetContext();
+        if (OfflineMusicService.isOfflineBuild(app)) {
+            verifyOfflineFocusRecovery();
+            verifyOfflinePlaylistUi(app);
+        }
         LibraryStore db = LibraryStore.get(app);
         MediaEntry fixture = new MediaEntry("BlackBox smoke only", MediaEntry.Kind.MOVIE,
                 "content://" + app.getPackageName() + ".fixture/dawn.mp4");
@@ -175,6 +179,166 @@ public final class BlackBoxSmoke extends Instrumentation {
     }
 
     private static final String V90_READY = "window.bbxAndroidOpen && document.querySelector('#engineDot.ok') && document.querySelector('#heroSettings')";
+    private void verifyOfflineFocusRecovery() {
+        OfflineMusicPlayer.FocusRecovery recovery = new OfflineMusicPlayer.FocusRecovery();
+        boolean transientPause = recovery.onChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, true)
+                == OfflineMusicPlayer.FocusAction.INTERRUPT && recovery.interrupted();
+        boolean automaticResume = recovery.onChange(android.media.AudioManager.AUDIOFOCUS_GAIN, false)
+                == OfflineMusicPlayer.FocusAction.RESUME && !recovery.interrupted();
+        boolean duckPause = recovery.onChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK, true)
+                == OfflineMusicPlayer.FocusAction.INTERRUPT
+                && recovery.onChange(android.media.AudioManager.AUDIOFOCUS_GAIN, false) == OfflineMusicPlayer.FocusAction.RESUME;
+        recovery.onChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, true);
+        recovery.reset(); // An explicit user pause still cancels automatic continuation.
+        boolean manualPauseStaysPaused = recovery.onChange(android.media.AudioManager.AUDIOFOCUS_GAIN, false)
+                == OfflineMusicPlayer.FocusAction.NONE;
+        boolean permanentLossResumes = recovery.onChange(android.media.AudioManager.AUDIOFOCUS_LOSS, true)
+                == OfflineMusicPlayer.FocusAction.PERMANENT_LOSS && recovery.interrupted()
+                && recovery.onChange(android.media.AudioManager.AUDIOFOCUS_GAIN, false) == OfflineMusicPlayer.FocusAction.RESUME;
+        recovery.onChange(android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT, false);
+        recovery.requestResume(); // A Play tap during an interruption waits for the same focus gain.
+        boolean tappedDuringInterruptionResumes = recovery.onChange(android.media.AudioManager.AUDIOFOCUS_GAIN, false)
+                == OfflineMusicPlayer.FocusAction.RESUME;
+        assertPass("Transient, duck and permanent audio-focus interruptions continue the saved song; manual pause stays paused",
+                transientPause && automaticResume && duckPause && manualPauseStaysPaused
+                        && permanentLossResumes && tappedDuringInterruptionResumes);
+    }
+
+    private void verifyOfflinePlaylistUi(Context app) throws Exception {
+        OfflineMusicLibrary library = OfflineMusicLibrary.open(app);
+        java.lang.reflect.Field savedField = OfflineMusicLibrary.class.getDeclaredField("saved");
+        java.lang.reflect.Field entriesField = OfflineMusicLibrary.class.getDeclaredField("entries");
+        java.lang.reflect.Field trackField = Class.forName("com.blackboxstream.mobile.OfflineMusicLibrary$Entry").getDeclaredField("track");
+        java.lang.reflect.Field snapshotField = OfflineMusicLibrary.class.getDeclaredField("lastSnapshot");
+        savedField.setAccessible(true); entriesField.setAccessible(true); trackField.setAccessible(true); snapshotField.setAccessible(true);
+        File savedFolder = (File) savedField.get(library);
+        if (!savedFolder.isDirectory() && !savedFolder.mkdirs()) throw new java.io.IOException("Cannot stage saved Music fixtures");
+        @SuppressWarnings("unchecked") java.util.Map<String, Object> entries =
+                (java.util.Map<String, Object>) entriesField.get(library);
+        java.lang.reflect.Constructor<?> entryConstructor = trackField.getDeclaringClass().getDeclaredConstructor(
+                JSONObject.class, String.class, String.class, String.class, boolean.class, int.class, String.class);
+        entryConstructor.setAccessible(true);
+        String token = java.util.UUID.randomUUID().toString().replace("-", "");
+        String playlistName = "Arena smoke " + token.substring(0, 6);
+        String editedName = playlistName + " edited";
+        java.util.List<String> keys = new java.util.ArrayList<>();
+        File firstFile = null, secondFile = null;
+        Activity screen = null;
+        String playlistId = "";
+        try {
+            String[] titles = {"Playlist artwork one", "Playlist artwork two"};
+            String[] art = {"/offline-music/espresso.svg", "/offline-music/kwaku.svg"};
+            for (int i = 0; i < titles.length; i++) {
+                JSONObject row = new JSONObject().put("ref", "smoke-playlist:" + token + ":" + i)
+                        .put("title", titles[i]).put("artist", "Playlist Smoke Artist")
+                        .put("album", "").put("albumArtist", "Playlist Smoke Artist").put("albumId", "")
+                        .put("art", art[i]).put("seconds", 120 + i).put("disc", 1).put("number", i + 1).put("total", 0);
+                Object entry = entryConstructor.newInstance(row, "smoke", "", "", false, 0, "");
+                PreparedMusic.Track track = (PreparedMusic.Track) trackField.get(entry);
+                File audio = new File(savedFolder, track.key + ".m4a");
+                try (FileOutputStream output = new FileOutputStream(audio)) { output.write(new byte[128]); }
+                entries.put(track.key, entry);
+                keys.add(track.key);
+                if (i == 0) firstFile = audio; else secondFile = audio;
+            }
+            snapshotField.set(library, null);
+            assertPass("Playlist smoke fixtures are saved records with local artwork, not queued tracks",
+                    new JSONObject(library.snapshot()).getJSONArray("tracks").length() >= 2
+                            && library.saved(keys.get(0)) != null && library.saved(keys.get(1)) != null);
+
+            screen = launch(V90Activity.class, null);
+            final Activity activeScreen = screen;
+            WebView web = ui(() -> findWeb(activeScreen.getWindow().getDecorView()));
+            checkKeylessHome(web);
+            java.lang.reflect.Field apiField = V90Activity.class.getDeclaredField("api");
+            apiField.setAccessible(true);
+            V90Api api = (V90Api) apiField.get(screen);
+            await("Offline Music helper and YouTube Music parser prewarm in the background before the first Find query",
+                    45000, api::musicSearchReady);
+            js(web, "document.querySelector('#navMusic').click()");
+            await("Offline Collection shows the already-saved playlist smoke tracks", 10000, () -> jsTrue(web,
+                    "state.view==='music' && !document.querySelector('#offline-collection').hidden"
+                            + " && document.querySelector('#om-saved').querySelectorAll('.om-row').length>=2"
+                            + " && !document.querySelector('#om-new-playlist').disabled"));
+
+            tapWeb(web, "#om-new-playlist");
+            js(web, "document.querySelector('#om-playlist-name').value=" + JSONObject.quote(playlistName) + ";"
+                    + "for(const box of document.querySelectorAll('#om-playlist-tracks input'))"
+                    + "box.checked=box.value===" + JSONObject.quote(keys.get(0)) + "||box.value===" + JSONObject.quote(keys.get(1)));
+            tapWeb(web, "#om-playlist-save");
+            String createdCover = "(()=>{const p=[...document.querySelectorAll('#om-playlists [data-om-playlist-id]')]"
+                    + ".find(x=>x.querySelector('h3')?.textContent===" + JSONObject.quote(playlistName) + ");"
+                    + "const c=p?.querySelector('.om-playlist-cover'),src=[...c?.querySelectorAll('img')||[]].map(i=>i.getAttribute('src'));"
+                    + "return !!p&&c?.dataset.count==='2'&&src.length===2&&new Set(src).size===2"
+                    + "&&src.every(x=>x?.startsWith('/offline-music/'))})()";
+            await("Creating a playlist through Collection displays two distinct saved-track covers", 9000,
+                    () -> jsTrue(web, createdCover));
+            playlistId = jsText(web, "JSON.parse(OfflineMusic.library()).playlists.find(p=>p.name==="
+                    + JSONObject.quote(playlistName) + ")?.id||''");
+            assertPass("The playlist is stored by the existing native Music bridge", !playlistId.isEmpty());
+
+            tapWeb(web, "#om-tab-downloads");
+            await("Downloads mirrors the saved playlist and its distinct artwork", 8000, () -> jsTrue(web,
+                    "!document.querySelector('#offline-downloads').hidden"
+                            + " && !![...document.querySelectorAll('#om-download-playlists [data-om-playlist-id]')]"
+                            + ".find(x=>x.querySelector('h3')?.textContent===" + JSONObject.quote(playlistName) + ")"));
+            tapWeb(web, "#om-download-playlists [data-om-playlist-edit=\"" + playlistId + "\"]");
+            js(web, "document.querySelector('#om-playlist-name').value=" + JSONObject.quote(editedName) + ";"
+                    + "for(const box of document.querySelectorAll('#om-playlist-tracks input'))"
+                    + "box.checked=box.value===" + JSONObject.quote(keys.get(1)));
+            tapWeb(web, "#om-playlist-save");
+            String editedCover = "(()=>{const p=[...document.querySelectorAll('#om-download-playlists [data-om-playlist-id]')]"
+                    + ".find(x=>x.querySelector('h3')?.textContent===" + JSONObject.quote(editedName) + ");"
+                    + "const c=p?.querySelector('.om-playlist-cover');return !!p&&c?.dataset.count==='1'"
+                    + "&&c.querySelector('img')?.getAttribute('src')==='/offline-music/kwaku.svg'})()";
+            await("Editing a playlist in Downloads updates its name, membership and cover", 9000,
+                    () -> jsTrue(web, editedCover));
+
+            // SharedPreferences contains the playlist array directly; read it without the WebView cache.
+            JSONArray preferenceLists = new JSONArray(app.getSharedPreferences("v90-offline-music", Context.MODE_PRIVATE)
+                    .getString("playlists", "[]"));
+            JSONObject savedList = null;
+            for (int i = 0; i < preferenceLists.length(); i++)
+                if (editedName.equals(preferenceLists.getJSONObject(i).optString("name"))) savedList = preferenceLists.getJSONObject(i);
+            boolean retainedRows = library.saved(keys.get(0)) != null && library.saved(keys.get(1)) != null
+                    && library.recording(keys.get(0)) != null && library.recording(keys.get(1)) != null
+                    && firstFile.isFile() && secondFile.isFile();
+            assertPass("Playlist edits persist separately while both saved records and audio files remain", savedList != null
+                    && savedList.getJSONArray("keys").length() == 1 && keys.get(1).equals(savedList.getJSONArray("keys").getString(0))
+                    && retainedRows);
+
+            tapWeb(web, "#om-download-playlists [data-om-playlist-remove=\"" + playlistId + "\"]");
+            tapWeb(web, "#om-confirm-remove");
+            await("Removing a playlist from Downloads removes only its playlist entry", 9000, () -> jsTrue(web,
+                    "![...document.querySelectorAll('#om-download-playlists [data-om-playlist-id]')]"
+                            + ".some(x=>x.querySelector('h3')?.textContent===" + JSONObject.quote(editedName) + ")"
+                            + " && document.querySelectorAll('#om-finished .om-row').length>=2"));
+            JSONArray remainingPlaylists = new JSONObject(library.snapshot()).getJSONArray("playlists");
+            boolean ownPlaylistRemoved = true;
+            for (int i = 0; i < remainingPlaylists.length(); i++) {
+                String name = remainingPlaylists.getJSONObject(i).optString("name");
+                if (playlistName.equals(name) || editedName.equals(name)) ownPlaylistRemoved = false;
+            }
+            assertPass("Playlist removal leaves the saved tracks, records and files intact",
+                    ownPlaylistRemoved && library.saved(keys.get(0)) != null && library.saved(keys.get(1)) != null
+                            && library.recording(keys.get(0)) != null && library.recording(keys.get(1)) != null
+                            && firstFile.isFile() && secondFile.isFile());
+        } finally {
+            closeScreen(screen);
+            if (!playlistId.isEmpty()) library.command("playlist-remove", playlistId);
+            try {
+                JSONArray lists = new JSONArray(app.getSharedPreferences("v90-offline-music", Context.MODE_PRIVATE)
+                        .getString("playlists", "[]"));
+                for (int i = 0; i < lists.length(); i++) {
+                    JSONObject list = lists.getJSONObject(i);
+                    if (playlistName.equals(list.optString("name")) || editedName.equals(list.optString("name")))
+                        library.command("playlist-remove", list.optString("id"));
+                }
+            } catch (org.json.JSONException ignored) { }
+            for (String key : keys) if (library.recording(key) != null) library.command("delete", key);
+        }
+    }
+
     private void verifyTmdbShell(Context app) throws Exception {
         V90Api api = new V90Api(app);
         try {
@@ -228,6 +392,11 @@ public final class BlackBoxSmoke extends Instrumentation {
             WebView web = ui(() -> findWeb(activity.getWindow().getDecorView()));
             await("The v90 page is ready for an online Music search", 20000, () -> jsTrue(web, V90_READY));
             openMusicTab(web);
+            java.lang.reflect.Field apiField = V90Activity.class.getDeclaredField("api");
+            apiField.setAccessible(true);
+            V90Api api = (V90Api) apiField.get(activity);
+            await("Cold Music helper and YouTube Music parser are warmed before the first query", 45000,
+                    api::musicSearchReady);
 
             js(web, "document.querySelector('#musicQuery').value='Taylor Swift'");
             tapWeb(web, "#musicGo");

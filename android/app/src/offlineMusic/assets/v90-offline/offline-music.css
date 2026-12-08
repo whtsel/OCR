@@ -53,6 +53,10 @@
 .om-copy .om-status { color:var(--om-gold); }
 .om-cover { width:48px; height:48px; object-fit:cover; border-radius:8px; flex:none; }
 .om-mix .om-cover { width:64px; height:64px; }
+.om-playlist-cover { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); grid-template-rows:repeat(2,minmax(0,1fr)); gap:1px; overflow:hidden; background:#15131a; }
+.om-playlist-cover[data-count="1"] { display:block; }
+.om-playlist-cover[data-count="2"] { grid-template-rows:1fr; }
+.om-playlist-cover img { display:block; width:100%; height:100%; object-fit:cover; }
 .om-controls { display:flex; align-items:center; gap:2px; flex-wrap:wrap; justify-content:flex-end; }
 @media (max-width:480px) {
   .om-release { display:grid; grid-template-columns:64px minmax(0,1fr); column-gap:10px; row-gap:0; }

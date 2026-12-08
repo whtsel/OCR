@@ -45,7 +45,7 @@ public final class V90Activity extends Activity {
     private static final String POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; "
             + "frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'";
-    private static final Set<String> ART_HOSTS = new HashSet<>(Arrays.asList("image.tmdb.org", "i.ytimg.com", "img.youtube.com", "cdn-images.dzcdn.net", "is1-ssl.mzstatic.com"));
+    private static final Set<String> ART_HOSTS = new HashSet<>(Arrays.asList("image.tmdb.org", "i.ytimg.com", "img.youtube.com", "cdn-images.dzcdn.net", "is1-ssl.mzstatic.com", "lh3.googleusercontent.com"));
     private static final Set<String> MOBILE_ASSETS = new HashSet<>(Arrays.asList("android-api.js", "android-port.js", "android-catalogue.js", "android-music-search.js", "android-music.js", "android-v90.css"));
     private static final Set<String> OFFLINE_ASSETS = new HashSet<>(Arrays.asList("offline-find.js", "offline-music.js", "offline-music.css", "espresso.svg", "kwaku.svg", "mix.svg", "icon.svg"));
     private static final Pattern PLAYING_AUDIO = Pattern.compile("/playing-audio/([a-f0-9]{64})/([a-f0-9]{32})\\.m4a");
@@ -69,6 +69,7 @@ public final class V90Activity extends Activity {
         Ui.fitWindow(this, root); setContentView(root);
         offlineMusic = OfflineMusicService.isOfflineBuild(this);
         api = offlineMusic ? new V90Api(this, PreparedMusic.builtIn(this), false) : new V90Api(this);
+        api.warmMusicSearch();
         try {
             if (offlineMusic && (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0)
                 WebView.setWebContentsDebuggingEnabled(true); // Test APK only, not the distributed build.

@@ -9,6 +9,16 @@ const assets = path.resolve(__dirname, '../app/src/main/assets/v90');
 const mobileAssets = path.resolve(__dirname, '../app/src/main/assets/v90-mobile');
 const offlineMusicPath = path.resolve(__dirname, '../app/src/offlineMusic/assets/v90-offline/offline-music.js');
 const offlineMusicSource = fs.readFileSync(offlineMusicPath, 'utf8');
+const offlinePanels = fs.readFileSync(path.resolve(__dirname,
+  '../app/src/offlineMusic/assets/v90-offline/music-panels.html'), 'utf8');
+const offlineStyles = fs.readFileSync(path.resolve(__dirname,
+  '../app/src/offlineMusic/assets/v90-offline/offline-music.css'), 'utf8');
+const offlineLibrarySource = fs.readFileSync(path.resolve(__dirname,
+  '../app/src/main/java/com/blackboxstream/mobile/OfflineMusicLibrary.java'), 'utf8');
+const offlinePlayerSource = fs.readFileSync(path.resolve(__dirname,
+  '../app/src/main/java/com/blackboxstream/mobile/OfflineMusicPlayer.java'), 'utf8');
+const offlineServiceSource = fs.readFileSync(path.resolve(__dirname,
+  '../app/src/main/java/com/blackboxstream/mobile/OfflineMusicService.java'), 'utf8');
 const read = name => fs.readFileSync(path.join(assets, name), 'utf8');
 const realm = vm.createContext({inferMusicGenre: () => 'Trending Now'});
 realm.window = realm;
@@ -97,6 +107,55 @@ test('Instant, submitted, and genre Find use the strict connection-aware source 
     'the connected-mode UI must identify the online source');
   assert.match(offlineMusicSource, /Offline: search songs already saved/,
     'the offline-mode UI must state that only saved songs are searchable');
+});
+
+test('Collection and Downloads share editable playlists with distinct saved-track cover art', () => {
+  assert.match(offlineMusicSource, /function playlistCard\(list\)/,
+    'playlist controls and artwork should be shared between Collection and Downloads');
+  assert.match(offlineMusicSource, /coverTracks\.map\(artwork\)/,
+    'playlist covers must be assembled from saved track artwork rather than a shared generic cover');
+  assert.match(offlineMusicSource, /id\('om-download-playlists'\)\.replaceChildren\([^\n]*playlistCard/,
+    'Downloads must show the same persisted playlists as Collection');
+  assert.match(offlineMusicSource, /const action = editingPlaylistId \? 'playlist-update' : 'playlist-add'/,
+    'the editor must add new playlists or update existing membership through the native bridge');
+  assert.match(offlineMusicSource, /keys\.length > 120/,
+    'the editor must enforce the native playlist-size limit before sending a change');
+  assert.match(offlinePanels, /id="om-download-playlists"/);
+  assert.match(offlinePanels, /id="om-download-new-playlist"/);
+  assert.match(offlineStyles, /\.om-playlist-cover\[data-count="2"\]/,
+    'multi-track artwork should display as a responsive playlist-cover mosaic');
+
+  const start = offlineLibrarySource.indexOf('case "playlist-update"');
+  const end = offlineLibrarySource.indexOf('case "playlist-remove"', start);
+  assert(start >= 0 && end > start, 'the existing native playlist persistence bridge must support edits');
+  const update = offlineLibrarySource.slice(start, end);
+  assert.match(update, /playlists = updated/);
+  assert.doesNotMatch(update, /entries\.(?:remove|clear|put|putAll)|file\([^)]*\)\.delete/,
+    'playlist membership edits must never remove saved records or audio files');
+});
+
+test('Saved playback continues after transient, duck, and permanent focus interruptions without focus-status messaging', () => {
+  assert.match(offlinePlayerSource, /AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK/,
+    'transient and duck interruptions should use the recoverable focus state');
+  assert.match(offlinePlayerSource, /action == FocusAction\.INTERRUPT[\s\S]*?media\.pause\(\)/,
+    'the native player must pause while another app owns focus');
+  assert.match(offlinePlayerSource, /action == FocusAction\.RESUME[\s\S]*?start\(\)/,
+    'a focus gain may restart the player only through its normal readiness and focus checks');
+  assert.match(offlinePlayerSource, /action == FocusAction\.PERMANENT_LOSS[\s\S]*?media\.pause\(\)[\s\S]*?releaseAudioFocus\(\)[\s\S]*?scheduleFocusRetry\(\)/,
+    'permanent focus loss must retain playback intent and retry until focus returns');
+  assert.match(offlinePlayerSource, /private void retryFocus\(\)[\s\S]*?requestFocus\(\)[\s\S]*?FocusAction\.RESUME/,
+    'the saved song must recover even if Android does not send a gain callback after permanent loss');
+  assert.match(offlinePlayerSource, /focusRecovery\.interrupted\(\)\) focusRecovery\.requestResume\(\)/,
+    'an explicit Play while a track is opening during an interruption should continue when focus returns');
+  assert.match(offlinePlayerSource, /\.put\("playWhenReady", playWhenReady\)/);
+  assert.match(offlineMusicSource, /player\.playing \|\| player\.playWhenReady/,
+    'the play control should remain a Pause control while continuation is pending, without a system explanation');
+  assert.match(offlineServiceSource, /!player\.waitingForFocus\(\)\) main\.postDelayed\(idle, PAUSE_TIMEOUT\)/,
+    'the playback service must retain the song while focus recovery is pending');
+  assert.doesNotMatch(offlinePlayerSource, /Audio is in use\. Try Play again/);
+  assert.doesNotMatch(offlinePlayerSource, /\.put\("interrupted"/);
+  assert.doesNotMatch(offlineMusicSource, /Paused for another app/,
+    'audio-focus events should not be explained in the user-facing player');
 });
 
 test('Online Find returns source results only, even when empty, and propagates source errors', async () => {

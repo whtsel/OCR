@@ -127,7 +127,9 @@ final class PreparedMusic implements AutoCloseable {
     private final Set<String> albumCompleted = new HashSet<>();
     private final Map<String, String> failures = new LinkedHashMap<>();
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private boolean dispatching, closed, loaded, warming, started, mobileLookahead;
+    // Local helper preparation must not occupy the serial playback/download worker.
+    private final ExecutorService warmWorker = Executors.newSingleThreadExecutor();
+    private boolean dispatching, closed, loaded, warming, warmComplete, started, mobileLookahead;
     private long retryProviderAt;
     private int epoch;
     private String requested = "", firstUpcoming = "", running;
@@ -172,27 +174,43 @@ final class PreparedMusic implements AutoCloseable {
 
     private boolean available() { return !closed && runtime != null; }
 
-    // Only unpack/verify the bundled code; a Music view never starts a source lookup by itself.
+    // Warm the pinned helper and search parser in the background before the first Find query.
+    // Keep it off the playback worker so app startup cannot hold up an explicit Play action.
     synchronized void warm() {
-        if (!available() || warming) return;
+        if (!available() || warming || warmComplete) return;
         warming = true;
-        worker.execute(() -> {
+        warmWorker.execute(() -> {
             long started = SystemClock.elapsedRealtime();
+            boolean success = false;
             try {
                 runtime.warm();
+                success = true;
                 Log.i("BlackBoxMusic", "helper warm +" + (SystemClock.elapsedRealtime() - started) + "ms");
-            }
-            catch (Exception | LinkageError problem) {
+            } catch (Exception | LinkageError problem) {
                 Log.i("BlackBoxMusic", "helper warm failed +" + (SystemClock.elapsedRealtime() - started) + "ms");
                 // A selected track can retry the local initialization and get a real failure result.
-                synchronized (this) { warming = false; }
+            } finally {
+                synchronized (this) {
+                    warmComplete |= success;
+                    warming = false;
+                    notifyAll();
+                }
             }
         });
     }
 
+    synchronized boolean warmComplete() { return warmComplete; }
+
     JSONArray searchSongs(String query) throws IOException {
         Runtime current;
         synchronized (this) {
+            while (warming && !closed) {
+                try { wait(); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Music search was cancelled.", interrupted);
+                }
+            }
             if (closed) throw new IOException("The Music helper is closing.");
             current = runtime;
         }
@@ -545,6 +563,7 @@ final class PreparedMusic implements AutoCloseable {
         clearPlan();
         notifyAll();
         worker.shutdownNow();
+        warmWorker.shutdownNow();
         if (unregisterNetwork != null) { unregisterNetwork.run(); unregisterNetwork = null; }
     }
 }

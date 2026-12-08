@@ -59,7 +59,22 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         sourceHints = new AtomicFile(new File(root, fixtureOnly ? "fixture-recording-sources-v1.json" : "recording-sources-v1.json"));
     }
 
-    @Override public void warm() throws Exception { start(); }
+    @Override public void warm() throws Exception {
+        start();
+        installSearchRuntime();
+        // Start the same pinned Python/ytmusicapi stack used by Find, but stop before any request.
+        // This absorbs native loader, package import and TLS setup time while the Music page opens.
+        File scratch = new File(root, "music-search-warm-" + UUID.randomUUID());
+        if (!scratch.mkdirs() && !scratch.isDirectory()) throw new IOException("Music search storage is unavailable.");
+        PreparedMusic.Control control = new PreparedMusic.Control();
+        try {
+            execute(control, scratch, true, null, null, searchCompanion, 2, true,
+                    searchPackages.getAbsolutePath(), "", "--quiet", "--no-warnings");
+        } finally {
+            control.cancel();
+            deleteSearchScratch(scratch);
+        }
+    }
 
     @Override public JSONArray searchSongs(String query) throws IOException {
         String text = query == null ? "" : query.trim();
@@ -460,6 +475,12 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
     private String execute(PreparedMusic.Control control, File scratch, boolean discover,
             OfflineMusicLibrary.Progress progress, String offlineSource, String inline, int positional,
             String... args) throws Exception {
+        return execute(control, scratch, discover, progress, offlineSource, inline, positional, false, args);
+    }
+
+    private String execute(PreparedMusic.Control control, File scratch, boolean discover,
+            OfflineMusicLibrary.Progress progress, String offlineSource, String inline, int positional,
+            boolean searchWarmup, String... args) throws Exception {
         long initAt = SystemClock.elapsedRealtime();
         try { start(); }
         catch (Exception | LinkageError failed) {
@@ -489,6 +510,7 @@ final class BundledMusicRuntime implements PreparedMusic.Runtime {
         env.put("PYTHONUNBUFFERED", "1");
         env.put("TMPDIR", scratch.getAbsolutePath());
         env.put("PATH", "/system/bin:" + nativeDir.getAbsolutePath());
+        if (searchWarmup) env.put("BBX_MUSIC_SEARCH_WARMUP", "1");
         boolean probe = (app.getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
                 && new File(app.getFilesDir(), "offline-music/provider-probe").isFile();
         env.remove("BBX_PUBLIC_PROBE");

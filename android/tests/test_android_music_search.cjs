@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
 const {test} = require('node:test');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
 const search = require('../app/src/main/assets/v90-mobile/android-music-search.js');
 
 test('ranking favors the row whose credited artist and title jointly match the query', () => {
@@ -74,6 +77,39 @@ test('artist searches and provider-corrected song spellings keep valid ranked hi
     title:'Last Last', track:'Last Last', artist:'Burna Boy'};
   assert.deepEqual(search.providerResults('Burna Boy', [artistHit]), [artistHit]);
   assert.deepEqual(search.providerResults('Burna Boy', [{...artistHit, sourceId:'invalid', id:'invalid'}]), []);
+});
+
+test('YouTube Music artwork reaches the shared renderer and native cover proxy', () => {
+  const source = 'https://lh3.googleusercontent.com/ytm-cover=w544-h544-l90-rj';
+  const cover = search.safeArtwork(source);
+  assert.match(cover, /^\/api\/cover\?url=/);
+  assert.equal(new URL(cover, 'https://blackbox.invalid').searchParams.get('url'), source);
+  assert.equal(search.safeArtwork('https://example.invalid/not-a-cover.jpg'), '');
+  assert.equal(search.safeArtwork('//example.invalid/not-a-cover.jpg'), '');
+  assert.equal(search.safeArtwork('/offline-music/mix.svg'), '/offline-music/mix.svg');
+  assert.equal(search.safeArtwork('/bad\\path.svg'), '');
+  assert.equal(search.safeArtwork('/bad\npath.svg'), '');
+
+  const app = fs.readFileSync(path.resolve(__dirname, '../app/src/main/assets/v90/app.js'), 'utf8');
+  const start = app.indexOf('safeArtwork=e=>');
+  const end = app.indexOf(';function animeToMovie', start);
+  assert(start >= 0 && end > start, 'the shared v90 safeArtwork renderer must remain present');
+  const renderer = vm.runInNewContext(`(${app.slice(start + 'safeArtwork='.length, end)})`, {
+    URL, encodeURIComponent, location:{origin:'https://blackbox.invalid'},
+    window:{bbxAndroidMusicSearch:search},
+  });
+  assert.equal(renderer(source), cover, 'search result cards must use the validated Android artwork helper');
+  assert.equal(renderer('https://example.invalid/not-a-cover.jpg'), '');
+  const searchRenderStart = app.indexOf('function renderMusicSearchResults');
+  const searchRenderEnd = app.indexOf('async function searchMusic', searchRenderStart);
+  assert(searchRenderStart >= 0 && searchRenderEnd > searchRenderStart);
+  assert.match(app.slice(searchRenderStart, searchRenderEnd), /safeArtwork\(i\.thumbnail\)/,
+    'the shared search renderer must sanitize provider artwork before assigning it to an image');
+
+  const activity = fs.readFileSync(path.resolve(__dirname,
+    '../app/src/main/java/com/blackboxstream/mobile/V90Activity.java'), 'utf8');
+  assert(activity.includes('ART_HOSTS') && activity.includes('"lh3.googleusercontent.com"'),
+    'the native same-origin artwork proxy must allow the YouTube Music thumbnail host');
 });
 
 test('source selection accepts only valid YouTube Music IDs', () => {

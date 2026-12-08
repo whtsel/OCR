@@ -27,13 +27,46 @@ final class OfflineMusicPlayer {
     private final AudioManager audio;
     private final Runnable stateChanged;
     private final Handler main = new Handler(Looper.getMainLooper());
+    private static final long FIRST_FOCUS_RETRY_MS = 2_000;
+    private static final long MAX_FOCUS_RETRY_MS = 30_000;
     private final AudioAttributes attributes = new AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
             .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC).build();
-    private final AudioManager.OnAudioFocusChangeListener listener = change -> {
-        if (change < 0) main.post(this::pause);
-    };
+    enum FocusAction { NONE, INTERRUPT, RESUME, PERMANENT_LOSS }
+    static final class FocusRecovery {
+        private boolean interrupted, resumeOnGain;
+        FocusAction onChange(int change, boolean wantsPlayback) {
+            if (change > 0) {
+                boolean resume = interrupted && resumeOnGain;
+                interrupted = resumeOnGain = false;
+                return resume ? FocusAction.RESUME : FocusAction.NONE;
+            }
+            if (change == AudioManager.AUDIOFOCUS_LOSS) {
+                if (!interrupted) resumeOnGain = wantsPlayback;
+                else resumeOnGain |= wantsPlayback;
+                interrupted = true;
+                return FocusAction.PERMANENT_LOSS;
+            }
+            if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                    || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                if (!interrupted) resumeOnGain = wantsPlayback;
+                else resumeOnGain |= wantsPlayback;
+                interrupted = true;
+                return FocusAction.INTERRUPT;
+            }
+            return FocusAction.NONE;
+        }
+        boolean interrupted() { return interrupted; }
+        boolean waitingForPlayback() { return interrupted && resumeOnGain; }
+        void requestResume() { if (interrupted) resumeOnGain = true; }
+        void awaitFocus() { interrupted = resumeOnGain = true; }
+        void reset() { interrupted = resumeOnGain = false; }
+    }
+    private final FocusRecovery focusRecovery = new FocusRecovery();
+    private final AudioManager.OnAudioFocusChangeListener listener = change -> main.post(() -> audioFocusChanged(change));
     private final AudioFocusRequest focus;
     private boolean hasFocus, ready, closed, playWhenReady;
+    private long focusRetryDelayMs = FIRST_FOCUS_RETRY_MS;
+    private final Runnable focusRetry = this::retryFocus;
     private final List<String> playlist = new ArrayList<>();
     private int index;
     private MediaPlayer media;
@@ -60,7 +93,8 @@ final class OfflineMusicPlayer {
     String snapshot() { return snapshot; }
     String key() { return key; }
     boolean opening() { return media != null && !ready; }
-    boolean preparing() { return opening() && playWhenReady; }
+    boolean preparing() { return opening() && playWhenReady && !focusRecovery.interrupted(); }
+    boolean waitingForFocus() { return playWhenReady && focusRecovery.waitingForPlayback(); }
     boolean next() { return index + 1 < playlist.size(); }
     boolean previous() { return index > 0; }
     boolean playing() {
@@ -101,7 +135,7 @@ final class OfflineMusicPlayer {
             case "stop": stop(); break;
             case "pause": pause(); break;
             case "resume": resume(); break;
-            case "toggle": if (playing() || preparing()) pause(); else resume(); break;
+            case "toggle": if (playing() || preparing() || waitingForFocus()) pause(); else resume(); break;
             case "previous": if (previous()) load(index - 1); break;
             case "next": if (next()) load(index + 1); break;
             case "seek":
@@ -158,24 +192,93 @@ final class OfflineMusicPlayer {
     private void resume() {
         if (playing()) return;
         if (ready) start();
-        else if (opening()) { playWhenReady = true; publish(); }
-        else if (!key.isEmpty()) load(index);
+        else if (opening()) {
+            playWhenReady = true;
+            if (focusRecovery.interrupted()) focusRecovery.requestResume();
+            publish();
+        } else if (!key.isEmpty()) load(index);
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean requestFocus() {
+        if (audio == null) { hasFocus = true; return true; }
+        hasFocus = (Build.VERSION.SDK_INT >= 26 ? audio.requestAudioFocus(focus)
+                : audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN))
+                == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        return hasFocus;
     }
 
     @SuppressWarnings("deprecation")
     private void start() {
-        if (!ready || closed) return;
+        if (!ready || closed || playing()) return;
         if (V90Api.expired()) { stop(); return; }
-        if (audio != null && !hasFocus) {
-            hasFocus = (Build.VERSION.SDK_INT >= 26 ? audio.requestAudioFocus(focus)
-                    : audio.requestAudioFocus(listener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN))
-                    == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
-            if (!hasFocus) { playWhenReady = false; problem = "Audio is in use. Try Play again."; publish(); return; }
+        if (focusRecovery.interrupted()) {
+            playWhenReady = true;
+            focusRecovery.requestResume();
+            scheduleFocusRetry();
+            publish();
+            return;
         }
+        if (!hasFocus && !requestFocus()) {
+            playWhenReady = true;
+            problem = "";
+            focusRecovery.awaitFocus();
+            scheduleFocusRetry();
+            publish();
+            return;
+        }
+        main.removeCallbacks(focusRetry);
+        focusRetryDelayMs = FIRST_FOCUS_RETRY_MS;
         problem = "";
         playWhenReady = true;
         try { media.start(); publish(); }
         catch (IllegalStateException unavailable) { error("This saved file could not be played."); }
+    }
+
+    private void audioFocusChanged(int change) {
+        if (closed) return;
+        FocusAction action = focusRecovery.onChange(change, playWhenReady && !key.isEmpty());
+        if (action == FocusAction.INTERRUPT) {
+            try { if (playing()) media.pause(); }
+            catch (IllegalStateException ignored) { }
+            scheduleFocusRetry();
+            publish();
+        } else if (action == FocusAction.PERMANENT_LOSS) {
+            try { if (playing()) media.pause(); }
+            catch (IllegalStateException ignored) { }
+            problem = "";
+            releaseAudioFocus();
+            scheduleFocusRetry();
+            publish();
+        } else if (action == FocusAction.RESUME) {
+            main.removeCallbacks(focusRetry);
+            focusRetryDelayMs = FIRST_FOCUS_RETRY_MS;
+            start();
+        } else if (change > 0) {
+            main.removeCallbacks(focusRetry);
+            focusRetryDelayMs = FIRST_FOCUS_RETRY_MS;
+            publish();
+        }
+    }
+
+    private void retryFocus() {
+        if (closed || !playWhenReady || key.isEmpty() || !focusRecovery.waitingForPlayback()) return;
+        if (V90Api.expired()) { stop(); return; }
+        // A permanent loss may not produce a gain callback. Re-request without starting until granted.
+        releaseAudioFocus();
+        if (requestFocus()) {
+            FocusAction action = focusRecovery.onChange(AudioManager.AUDIOFOCUS_GAIN, false);
+            main.removeCallbacks(focusRetry);
+            focusRetryDelayMs = FIRST_FOCUS_RETRY_MS;
+            if (action == FocusAction.RESUME) start(); else publish();
+        } else scheduleFocusRetry();
+    }
+
+    private void scheduleFocusRetry() {
+        if (closed || !playWhenReady || key.isEmpty() || !focusRecovery.waitingForPlayback()) return;
+        main.removeCallbacks(focusRetry);
+        main.postDelayed(focusRetry, focusRetryDelayMs);
+        focusRetryDelayMs = Math.min(MAX_FOCUS_RETRY_MS, focusRetryDelayMs * 2);
     }
 
     private void pause() {
@@ -188,11 +291,19 @@ final class OfflineMusicPlayer {
     }
 
     @SuppressWarnings("deprecation")
-    private void abandonFocus() {
-        if (!hasFocus || audio == null) return;
+    private void releaseAudioFocus() {
+        boolean hadFocus = hasFocus;
         hasFocus = false;
+        if (!hadFocus || audio == null) return;
         if (Build.VERSION.SDK_INT >= 26) audio.abandonAudioFocusRequest(focus);
         else audio.abandonAudioFocus(listener);
+    }
+
+    private void abandonFocus() {
+        main.removeCallbacks(focusRetry);
+        focusRetryDelayMs = FIRST_FOCUS_RETRY_MS;
+        focusRecovery.reset();
+        releaseAudioFocus();
     }
 
     private void releaseMedia() {
@@ -223,8 +334,8 @@ final class OfflineMusicPlayer {
         if (closed) return;
         boolean playing = playing();
         try {
-            snapshot = new JSONObject().put("key", key).put("playing", playing).put("ready", ready)
-                    .put("previous", previous()).put("next", next()).put("position", position())
+            snapshot = new JSONObject().put("key", key).put("playing", playing).put("playWhenReady", playWhenReady)
+                    .put("ready", ready).put("previous", previous()).put("next", next()).put("position", position())
                     .put("duration", duration()).put("problem", problem).toString();
         } catch (JSONException impossible) { snapshot = "{}"; }
         if (playing) main.postDelayed(tick, 300);

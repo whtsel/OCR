@@ -10,6 +10,25 @@
     const n = Number(value);
     return Number.isFinite(n) && n > 0 && n <= 1800 ? Math.round(n) : 0;
   };
+  const artworkHosts = new Set(['image.tmdb.org', 'i.ytimg.com', 'img.youtube.com',
+    'cdn-images.dzcdn.net', 'is1-ssl.mzstatic.com', 'lh3.googleusercontent.com']);
+  function safeArtwork(value) {
+    const source = String(value || '').trim();
+    if (!source || /[\u0000-\u001f\u007f]/.test(source) || source.includes('\\')) return '';
+    if (source.startsWith('/')) {
+      if (source.startsWith('//')) return '';
+      try {
+        const origin = typeof location === 'undefined' ? 'https://blackbox.invalid' : location.origin;
+        const url = new URL(source, origin);
+        return url.origin === origin ? `${url.pathname}${url.search}` : '';
+      } catch { return ''; }
+    }
+    try {
+      const url = new URL(source);
+      if (url.protocol !== 'https:' || !artworkHosts.has(url.hostname) || url.port || url.username || url.password) return '';
+      return `/api/cover?url=${encodeURIComponent(url.href)}`;
+    } catch { return ''; }
+  }
 
   function tokenQuality(queryToken, fieldWords) {
     let best = 0;
@@ -159,7 +178,7 @@
   }
 
   const api = Object.freeze({normalize, score, rank, isConfident, confidentResults,
-    confidentProviderResults, providerResults, selectedProviderId});
+    confidentProviderResults, providerResults, selectedProviderId, safeArtwork});
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.bbxAndroidMusicSearch = api;
 })();

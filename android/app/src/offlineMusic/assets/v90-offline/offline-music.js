@@ -10,7 +10,7 @@
   const clean = (value, max = 240) => String(value || '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
   const count = n => `${n} ${n === 1 ? 'song' : 'songs'}`;
   const libraryPageSize = 40;
-  let page = 'collection', selecting = false, visibleLimit = libraryPageSize;
+  let page = 'collection', selecting = false, visibleLimit = libraryPageSize, editingPlaylistId = '';
   let data = {tracks: [], paused: false}, byRef = new Map(), byKey = new Map(), last = '', lastPlayer = '';
   const chosen = new Map();
 
@@ -497,12 +497,24 @@
     img.onerror = () => { img.onerror = null; img.src = '/offline-music/mix.svg'; };
     img.src = src;
   }
-  function card(track, subtitle, controls, feature = false) {
+  function card(track, subtitle, controls, feature = false, coverTracks = null) {
     const row = node('article', feature ? 'om-mix' : 'om-row');
-    const img = node('img', 'om-cover'); img.alt = ''; img.loading = 'lazy';
-    setImage(img, artwork(track));
+    const covers = Array.isArray(coverTracks) ? [...new Set(coverTracks.map(artwork)
+      .filter(src => src && src !== '/offline-music/mix.svg'))].slice(0, 4) : [];
+    let image;
+    if (covers.length) {
+      image = node('div', 'om-cover om-playlist-cover');
+      image.dataset.count = String(covers.length);
+      image.setAttribute('aria-hidden', 'true');
+      for (const src of covers) {
+        const tile = node('img'); tile.alt = ''; tile.loading = 'lazy'; setImage(tile, src); image.append(tile);
+      }
+    } else {
+      image = node('img', 'om-cover'); image.alt = ''; image.loading = 'lazy';
+      setImage(image, artwork(track));
+    }
     const copy = node('div', 'om-copy'); copy.append(node('h3', '', track.title), node('p', feature ? '' : 'om-status', subtitle));
-    row.append(img, copy);
+    row.append(image, copy);
     if (controls.length) { const buttons = node('div', 'om-controls'); buttons.append(...controls); row.append(buttons); }
     return row;
   }
@@ -511,6 +523,20 @@
     if (link) row.append(button('Find songs', () => show('find')));
     return row;
   }
+  function playlistCard(list) {
+    const rows = [...new Set(Array.isArray(list.keys) ? list.keys : [])].map(key => byKey.get(key)).filter(isSaved);
+    const playButton = button('▶', () => playList(rows), 'om-round', `Play ${list.name}`);
+    playButton.disabled = !rows.length; playButton.dataset.omPlaylistPlay = list.id;
+    const editButton = button('Edit', () => openPlaylistEditor(list), 'om-link', `Edit playlist ${list.name}`);
+    editButton.dataset.omPlaylistEdit = list.id;
+    const removeButton = button('✕', () => {
+      confirmRemoval(`Remove “${list.name}”?`, 'Saved songs stay on this device.', () => command('playlist-remove', list.id));
+    }, 'om-round', `Remove playlist ${list.name}`);
+    removeButton.dataset.omPlaylistRemove = list.id;
+    const result = card({title:list.name}, `${count(rows.length)} saved`, [playButton, editButton, removeButton], true, rows);
+    result.dataset.omPlaylistId = list.id;
+    return result;
+  }
   function renderCollection() {
     const songs = saved(), releases = new Map();
     id('om-collection-count').textContent = songs.length ? `${count(songs.length)} available offline` : 'Queue what you want. Play what’s saved.';
@@ -518,13 +544,7 @@
     id('om-saved-count').textContent = songs.length || '';
     const rotation = button('▶', () => playList(songs), 'om-round om-primary', 'Play saved rotation'); rotation.disabled = !songs.length;
     const rotationCard = card({title:'Saved rotation'}, songs.length ? `${count(songs.length)} saved` : 'No saved tracks yet', [rotation], true);
-    id('om-playlists').replaceChildren(rotationCard, ...(data.playlists || []).map(list => {
-      const rows = [...new Set(list.keys)].map(key => byKey.get(key)).filter(isSaved);
-      const playButton = button('▶', () => playList(rows), 'om-round', `Play ${list.name}`); playButton.disabled = !rows.length;
-      return card({title:list.name}, `${count(rows.length)} saved`, [playButton, button('✕', () => {
-        confirmRemoval(`Remove “${list.name}”?`, 'Saved songs stay on this device.', () => command('playlist-remove', list.id));
-      }, 'om-round', `Remove playlist ${list.name}`)], true);
-    }));
+    id('om-playlists').replaceChildren(rotationCard, ...(data.playlists || []).map(playlistCard));
     for (const track of songs) if (track.album) batchOf(releases, track.albumId || JSON.stringify([track.albumArtist, track.album])).push(track);
     id('om-albums').hidden = releases.size === 0;
     id('om-releases').replaceChildren(...[...releases.values()].slice(0, visibleLimit).map(group => {
@@ -615,8 +635,11 @@
   }
 
   function renderDownloads() {
-    const pending = new Map();
+    const pending = new Map(), lists = Array.isArray(data.playlists) ? data.playlists : [];
     progressRows.clear(); lastProgress = '';
+    id('om-download-new-playlist').disabled = !saved().length;
+    id('om-download-playlists').replaceChildren(...(lists.length ? lists.map(playlistCard)
+      : [empty('No playlists yet', 'Save songs in Collection, then make a playlist.')]));
     id('om-download-test').hidden = !data.downloadTest;
     id('om-copy-test').disabled = !data.reportReady;
     const waiting = data.tracks.filter(track => !['saved','failed'].includes(track.state));
@@ -670,11 +693,13 @@
       return;
     }
     text('om-mini-title', track.title); text('om-now-title', track.title); text('om-now-artist', track.artist);
-    text('om-mini-state', player.problem ? 'Couldn’t play' : player.playing ? 'Playing offline' : player.ready ? 'Saved on this device' : 'Opening saved file…');
+    text('om-mini-state', player.problem ? 'Couldn’t play' : player.playing ? 'Playing offline'
+      : player.ready ? 'Saved on this device' : 'Opening saved file…');
     id('om-play-error').hidden = !player.problem; text('om-play-error', player.problem || '');
     for (const name of ['om-player-art','om-mini-art']) setImage(id(name), artwork(track));
+    const wantsPlayback = !!(player.playing || player.playWhenReady);
     for (const name of ['om-mini-toggle','om-play-toggle']) {
-      text(name, player.playing ? '❚❚' : '▶'); id(name).setAttribute('aria-label', player.playing ? 'Pause' : 'Play');
+      text(name, wantsPlayback ? '❚❚' : '▶'); id(name).setAttribute('aria-label', wantsPlayback ? 'Pause' : 'Play');
       id(name).disabled = !player.ready && !player.problem;
     }
     id('om-previous').disabled = !player.previous; id('om-next').disabled = !player.next;
@@ -759,6 +784,18 @@
     dialog.showModal();
   }
   id('om-confirm-cancel').onclick = () => id('om-confirm').close();
+  function openPlaylistEditor(list = null) {
+    editingPlaylistId = list?.id || '';
+    id('om-playlist-title').textContent = list ? 'Edit playlist' : 'New playlist';
+    id('om-playlist-save').textContent = list ? 'Save changes' : 'Create playlist';
+    id('om-playlist-name').value = list?.name || '';
+    const selected = new Set(Array.isArray(list?.keys) ? list.keys : []);
+    id('om-playlist-tracks').replaceChildren(...saved().map(track => {
+      const check = node('input'); check.type = 'checkbox'; check.value = track.key; check.checked = selected.has(track.key);
+      const label = node('label'); label.append(check, document.createTextNode(`${track.title} · ${track.artist}`)); return label;
+    }));
+    id('om-playlist-dialog').showModal();
+  }
   doc.classList.add('bbx-offline-shell');
   id('navMusic').addEventListener('click', () => { page = 'collection'; }, true);
   for (const tab of id('om-tabs').querySelectorAll('button')) tab.onclick = () => show(tab.dataset.omPage);
@@ -772,19 +809,18 @@
   id('om-seek').oninput = () => { dragging = true; renderPlayer(); };
   id('om-seek').onchange = event => { dragging = false; seekUntil = Date.now() + 600; play('seek', event.target.value); };
   id('om-seek').onpointercancel = () => { dragging = false; };
-  id('om-new-playlist').onclick = () => {
-    id('om-playlist-name').value = '';
-    id('om-playlist-tracks').replaceChildren(...saved().map(track => {
-      const check = node('input'); check.type = 'checkbox'; check.value = track.key;
-      const label = node('label'); label.append(check, document.createTextNode(`${track.title} · ${track.artist}`)); return label;
-    }));
-    id('om-playlist-dialog').showModal();
-  };
-  id('om-playlist-close').onclick = () => id('om-playlist-dialog').close();
+  id('om-new-playlist').onclick = id('om-download-new-playlist').onclick = () => openPlaylistEditor();
+  id('om-playlist-close').onclick = () => { editingPlaylistId = ''; id('om-playlist-dialog').close(); };
   id('om-playlist-save').onclick = () => {
     const name = id('om-playlist-name').value.trim();
     const keys = [...id('om-playlist-tracks').querySelectorAll(':checked')].map(box => box.value);
-    if (command('playlist-add', JSON.stringify({name,keys}))) id('om-playlist-dialog').close();
+    if (keys.length > 120) { toast('Choose up to 120 saved songs.'); return; }
+    const action = editingPlaylistId ? 'playlist-update' : 'playlist-add';
+    const payload = editingPlaylistId ? {id:editingPlaylistId,name,keys} : {name,keys};
+    if (command(action, JSON.stringify(payload))) {
+      editingPlaylistId = '';
+      id('om-playlist-dialog').close();
+    }
   };
   const resume = window.bbxAndroidResume;
   window.bbxAndroidResume = () => { resume?.(); poll(); };

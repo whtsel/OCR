@@ -159,6 +159,8 @@ def main():
     # Bound each guest-context/search/continuation request; Java also cancels the whole process.
     session.request = partial(session.request, timeout=10)
     client = YTMusic(requests_session=session, language='en')
+    if os.environ.get('BBX_MUSIC_SEARCH_WARMUP') == '1':
+        return 0  # Import and initialize the pinned client at app startup, without a network request.
     rows = search_songs(client, query, 30)
     print(MARKER + json.dumps({'results':rows}, ensure_ascii=False, separators=(',', ':')), flush=True)
     return 0

@@ -143,10 +143,11 @@ public final class OfflineMusicService extends Service {
         builder.setContentTitle(track == null ? "Opening saved music…" : track.title)
                 .setContentText(track == null ? getString(R.string.app_name) : track.artist)
                 .setContentIntent(openApp).setSmallIcon(R.drawable.ic_play).setOnlyAlertOnce(true).setShowWhen(false)
-                .setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(player.preparing() || player.playing());
+                .setVisibility(Notification.VISIBILITY_PUBLIC).setOngoing(player.preparing() || player.playing()
+                        || player.waitingForFocus());
         Notification.MediaStyle style = new Notification.MediaStyle().setMediaSession(session.getSessionToken());
         if (track != null) {
-            boolean playing = player.playing() || player.preparing();
+            boolean playing = player.playing() || player.preparing() || player.waitingForFocus();
             builder.addAction(new Notification.Action.Builder(playing ? R.drawable.ic_pause : R.drawable.ic_play,
                     playing ? "Pause" : "Play", button("toggle", 1)).build());
             style.setShowActionsInCompactView(0);
@@ -174,7 +175,7 @@ public final class OfflineMusicService extends Service {
         session.setActive(true);
         notifications.notify(NOTIFICATION, notification(track));
         main.removeCallbacks(idle);
-        if (!playing && !opening) main.postDelayed(idle, PAUSE_TIMEOUT);
+        if (!playing && !opening && !player.waitingForFocus()) main.postDelayed(idle, PAUSE_TIMEOUT);
     }
 
     private void endSession() {
