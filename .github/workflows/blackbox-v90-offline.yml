@@ -6,6 +6,10 @@ on:
         description: Publish a tested, separately installable ARM64 APK
         type: boolean
         default: false
+      publish_github_release:
+        description: Publish the verified ARM64 test APK in a public GitHub Release (requires publish_apk)
+        type: boolean
+        default: false
       publish_download_test:
         description: Publish the separate ARM64 Download Test 4 APK with detailed local reports
         type: boolean
@@ -43,7 +47,7 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: blackbox-v90-offline-${{ github.ref }}-${{ inputs.verify_online_search && 'online-search' || inputs.verify_live_search && 'live-search' || inputs.verify_live_catalogue && 'live' || inputs.publish_download_test && 'download-test' || inputs.publish_apk && 'publish' || 'fixtures' }}
+  group: blackbox-v90-offline-${{ github.ref }}-${{ inputs.publish_github_release && 'release' || inputs.verify_online_search && 'online-search' || inputs.verify_live_search && 'live-search' || inputs.verify_live_catalogue && 'live' || inputs.publish_download_test && 'download-test' || inputs.publish_apk && 'publish' || 'fixtures' }}
   cancel-in-progress: true
 jobs:
   offline:
@@ -58,9 +62,14 @@ jobs:
       APK_LABEL: 'Black Box'
     steps:
       - name: Verify the selected build mode
-        if: ${{ inputs.publish_download_test && (inputs.publish_apk || inputs.verify_live_catalogue || inputs.verify_live_search || inputs.verify_online_search) }}
+        if: ${{ inputs.publish_download_test && (inputs.publish_apk || inputs.verify_live_catalogue || inputs.verify_live_search || inputs.verify_online_search || inputs.publish_github_release) }}
         run: |
           echo '::error::Choose just publish_download_test for the diagnostic build.'
+          exit 1
+      - name: Verify public release request
+        if: ${{ inputs.publish_github_release && (!inputs.publish_apk || inputs.verify_live_catalogue) }}
+        run: |
+          echo '::error::A public release requires publish_apk and cannot use the catalogue pilot build.'
           exit 1
       - name: Keep live search verification isolated
         if: ${{ (inputs.verify_live_search && (inputs.verify_live_catalogue || inputs.verify_online_search)) || (inputs.verify_online_search && inputs.verify_live_catalogue) }}
@@ -222,3 +231,50 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+
+  publish-release:
+    name: Publish the verified APK as a public release
+    needs: offline
+    if: ${{ inputs.publish_github_release }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ARTIFACT_NAME: BlackBox-Stream-v90-Offline-1.5.12-ARM64
+    steps:
+      - name: Download the tested ARM64 APK from this run
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release-apk"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" \
+            --name "$ARTIFACT_NAME" --dir "$RUNNER_TEMP/release-apk"
+          mapfile -t apk_files < <(find "$RUNNER_TEMP/release-apk" -type f -name '*.apk' -print)
+          if (( ${#apk_files[@]} != 1 )); then
+            echo "::error::Expected exactly one APK in the verified artifact; found ${#apk_files[@]}"
+            exit 1
+          fi
+          APK_PATH="${apk_files[0]}"
+          if [[ "$(basename "$APK_PATH")" != "$ARTIFACT_NAME.apk" ]]; then
+            echo '::error::The downloaded APK name did not match the expected ARM64 artifact.'
+            exit 1
+          fi
+          echo "APK_PATH=$APK_PATH" >> "$GITHUB_ENV"
+          sha256sum "$APK_PATH"
+      - name: Publish the public ARM64 release
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          cat > "$notes" <<'EOF'
+          Black Box Stream Android offline Music Find build, version 1.5.12.
+
+          Online Find uses source-backed YouTube Music results. Offline Find is limited to tracks saved on the device and was verified to play those saved files in the Android emulator.
+
+          **Install note:** This APK is CI test-signed for sideloading and testing. It is not signed for Google Play distribution and may not replace an existing differently signed installation.
+          EOF
+          gh release create v1.5.12-offline "$APK_PATH" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title 'Black Box Stream 1.5.12 Offline (ARM64)' \
+            --notes-file "$notes"
