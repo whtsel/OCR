@@ -937,6 +937,9 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
             raise RuntimeError('Genre Queue all did not produce one 30-track batch')
         for track in genre:
             js(f"OfflineMusic.queue('remove',{json.dumps(track['key'])})")
+        # An in-place upgrade may preserve a user's paused-queue preference; this fixture
+        # asserts offline connectivity, not that unrelated preference.
+        js("OfflineMusic.queue('resume','')")
         retry_tracks = [
             dict(ref='fixture:retry:kwaku', title=KWAKU, artist='Black Sherif', album='Retry Fixture',
                  seconds=TRACKS[KWAKU][1], number=1, total=2),
