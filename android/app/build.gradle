@@ -10,7 +10,7 @@ def offlineMusic = providers.gradleProperty('bbxOfflineMusic').getOrElse('false'
 def offlineSideBySide = offlineMusic && providers.gradleProperty('bbxOfflineSideBySide').getOrElse('false') == 'true'
 def offlineDownloadTest = offlineMusic && providers.gradleProperty('bbxOfflineDownloadTest').getOrElse('false') == 'true'
 def offlineId = offlineDownloadTest ? 'com.blackboxstream.mobile.offline.diagnostic4' : offlineSideBySide ? 'com.blackboxstream.mobile.offline.resolve' : 'com.blackboxstream.mobile.offline.desktop'
-def offlineVersion = offlineDownloadTest ? '1.5.11-download-test.4' : '1.5.11-offline'
+def offlineVersion = offlineDownloadTest ? '1.5.11-download-test.4' : '1.5.12-offline'
 if (offlineMusic && !musicHelper) throw new GradleException('The offline v90 build requires the pinned music helper.')
 def fastPreview = !offlineMusic && providers.gradleProperty('bbxFastStartPreview').getOrElse('false') == 'true'
 def preview = offlineMusic || fastPreview || providers.gradleProperty('bbxHelperPreview').getOrElse('false') == 'true'
@@ -29,7 +29,7 @@ android {
         versionName '1.4.4-transport'
         testInstrumentationRunner 'com.blackboxstream.mobile.BlackBoxSmoke'
         if (musicHelper) {
-            versionCode(offlineDownloadTest ? 26 : offlineMusic ? 25 : 13)
+            versionCode(offlineMusic ? 26 : 13)
             if (offlineMusic) applicationId(offlineId)
             versionName(offlineMusic ? offlineVersion : fastPreview ? '1.4.8-fast' : preview ? '1.4.8-music' : '1.4.8')
             if (!(helperAbi in ['arm64-v8a', 'x86_64'])) throw new GradleException('Unsupported helper ABI: ' + helperAbi)

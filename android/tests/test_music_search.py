@@ -1,4 +1,4 @@
-"""Structured YouTube Music Songs rows; no network, accounts, or audio."""
+"""Structured YouTube Music song and music-video source rows; no network, accounts, or audio."""
 import importlib.util
 from pathlib import Path
 import sys
@@ -37,6 +37,16 @@ class FakeYTMusic:
         return self.rows
 
 
+class MultiSearchYTMusic:
+    def __init__(self, responses):
+        self.responses = responses
+        self.calls = []
+
+    def search(self, query, **kwargs):
+        self.calls.append((query, kwargs))
+        return self.responses.get(kwargs.get('filter') or 'default', [])
+
+
 class TestMusicSearch(unittest.TestCase):
     def test_ytmusicapi_songs_filter_uses_exact_query_and_more_candidates(self):
         client = FakeYTMusic([song()])
@@ -47,6 +57,27 @@ class TestMusicSearch(unittest.TestCase):
         self.assertEqual(rows[0]['id'], 'QUIETSIGN01')
         self.assertEqual(rows[0]['sourceId'], 'QUIETSIGN01')
         self.assertEqual(rows[0]['provider'], 'youtube_music')
+
+    def test_empty_songs_search_uses_source_ranked_music_video_results(self):
+        podcast = song(video_id='PODCASTID01', result_type='video')
+        podcast['videoType'] = 'MUSIC_VIDEO_TYPE_PODCAST_EPISODE'
+        client = MultiSearchYTMusic({
+            'songs':[],
+            'default':[
+                song(result_type='artist'),
+                song(video_id='VIDEOMATCH1', result_type='video', title='Firm Foundation'),
+                podcast,
+                song(video_id='invalid', result_type='video'),
+            ],
+        })
+        rows = search.search_songs(client, 'Firm and strong', 30)
+        self.assertEqual([call[1].get('filter') for call in client.calls], ['songs', None])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]['title'], 'Firm Foundation')
+        self.assertEqual(rows[0]['artist'], 'North Signal')
+        self.assertEqual(rows[0]['sourceId'], 'VIDEOMATCH1')
+        self.assertEqual(rows[0]['provider'], 'youtube_music')
+        self.assertEqual(rows[0]['sourceType'], 'video')
 
     def test_song_rows_map_artist_album_runtime_and_artwork(self):
         row = search.normalize_song(song(artists=[

@@ -1,8 +1,8 @@
 """Drive the full v90 APK and native Music player on a disposable x86 emulator.
 
 Fixtures never request provider audio. The non-debuggable ARM64 build cannot use them.
-The --live and --live-search diagnostics make real provider downloads without credentials; the latter
-starts from offline.resolve's corrected YouTube Music Find result and checks its offline replay.
+--online-search checks broad YouTube Music queries and saved-only offline Find without downloading;
+--live and --live-search are separate opt-in diagnostics that attempt real provider downloads.
 """
 import argparse
 import base64
@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import urlopen
 
 from websocket import create_connection
@@ -361,34 +362,60 @@ def check_parallel(js, tone):
     print('::notice::PASS five source openings before any transfer, five overlapping transfers, and a sixth waiting for a slot and Resume')
 
 
-def check_find(js):
-    query(js, 'Joro Wizkid', submit=False)
-    wait(js, "!!document.querySelector('#musicInstantV76:not([hidden]) [aria-label=\"Queue Joro\"]')",
-         'Curated Joro single missing from instant Find')
-    query(js, 'Calm Down Rave & Roses Ultra')
-    wait(js, "[...document.querySelectorAll('#musicTorrGrid .music-catalog-track-v63')].filter(row=>"
-             "row._omTrack?.title==='Calm Down').map(row=>row._omTrack.seconds).sort().join(',')==='220,239'",
-         'Submitted Find hid a Calm Down edition')
-    if not js("[...document.querySelectorAll('#musicTorrGrid [data-om-track]')].some(row=>"
-              "row._omTrack.ref==='album:d432510347:1:22' && row.textContent.includes('Selena Gomez'))"):
-        raise RuntimeError('Verified duet credit did not render on the exact album row')
-    query(js, 'Calm Down Selena Gomez', submit=False)
-    selector = '#musicInstantV76:not([hidden]) [data-kind="song"]'
-    wait(js, f"[...document.querySelectorAll({json.dumps(selector)})].map(row=>row._omTrack?.seconds).join(',')==='239,239'",
-         'Instant duet search missed the two 3:59 rows or suggested the solo')
-    if not js(f"(()=>{{const row=[...document.querySelectorAll({json.dumps(selector)})].find(item=>"
-              "item._omTrack?.ref==='album:d432510347:1:22'); const b=row?.querySelector('[data-om-add]');"
-              "if(!b||b.disabled)return false; b.click();return true})()"):
-        raise RuntimeError('Cannot queue the verified duet album row')
-    row, = entries(js)
-    if (row['ref'], row['artist'], row['state']) != ('album:d432510347:1:22', 'Rema', 'offline'):
-        raise RuntimeError('Presentation changed the durable queue identity')
-    js(f"OfflineMusic.queue('remove',{json.dumps(row['key'])})")
-    query(js, 'zzzz no such recording')
-    wait(js, "document.querySelector('#musicMsg').textContent.includes('No match online or in the included v90 catalogue')"
-             " && !document.querySelector('#musicTorrGrid [data-om-track]')", 'Find substituted for a missing catalogue entry')
+def check_find(js, tone, package=PKG):
+    if not js("document.querySelector('#viewMusic .music-hero-meta-v47').textContent.includes('Offline · saved downloads only')"):
+        raise RuntimeError('Offline Find did not clearly show its saved-download-only mode')
+    js("(()=>{window.__offlineSearchCalls=[];const request=window.bbxAndroidRequest;"
+       "window.bbxAndroidRequest=(...args)=>{window.__offlineSearchCalls.push(String(args[0]));return request(...args)};return true})()")
+    query(js, 'Joro Wizkid')
+    wait(js, "(document.querySelector('#musicMsg')?.textContent||'').includes('No downloaded songs match')"
+             " && !document.querySelector('#musicTorrGrid .music-result-v47')",
+         'Offline Find exposed a bundled-catalogue song that is not downloaded')
+
+    tracks = [
+        dict(ref='fixture:offline-search:saved', title='Offline Find Fixture', artist='Fixture Artist',
+             album='Offline Search Test', seconds=TRACKS[ESPRESSO][1]),
+        dict(ref='fixture:offline-search:queued', title='Queued Only Fixture', artist='Queued Artist',
+             album='Offline Search Test', seconds=TRACKS[ESPRESSO][1]),
+    ]
+    request = json.dumps(dict(tracks=tracks, label='Offline search fixture'))
+    js(f"OfflineMusic.queue('enqueue',{json.dumps(request)})")
+    fixture_rows = entries(js)
+    saved = next(row for row in fixture_rows if row['ref'] == tracks[0]['ref'])
+    queued = next(row for row in fixture_rows if row['ref'] == tracks[1]['ref'])
+    write_fixture(f'files/offline-music/saved/{saved["key"]}.m4a', tone, package)
+    js("OfflineMusic.queue('pause','')")  # Refresh the library snapshot after staging a test-only saved file.
+    wait(js, f"JSON.parse(OfflineMusic.library()).tracks.find(t=>t.key==={json.dumps(saved['key'])})?.state==='saved'",
+         'The offline search fixture did not appear in the saved library')
+
+    query(js, 'Offline Find Fixture')
+    wait(js, f"(()=>{{const rows=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
+             f"return rows.length===1 && rows[0]._omTrack?.title==='Offline Find Fixture'"
+             f" && rows[0]._omTrack?.savedKey==={json.dumps(saved['key'])}"
+             " && !rows[0].querySelector('[data-music-play-control]').hidden})()",
+         'Offline Find did not return the saved recording as a playable result')
+    click(js, '#musicTorrGrid .music-result-v47 [data-music-play-control]')
+    wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.player());return p.key==={json.dumps(saved['key'])} && p.playing && p.position>500}})()",
+         'A saved offline search result did not play')
+    js("OfflineMusic.playback('stop','')")
+    wait(js, '!JSON.parse(OfflineMusic.player()).key', 'Stop did not clear saved-search playback')
+
+    query(js, 'Queued Only Fixture')
+    wait(js, "(document.querySelector('#musicMsg')?.textContent||'').includes('No downloaded songs match')"
+             " && !document.querySelector('#musicTorrGrid .music-result-v47')",
+         'Offline Find exposed a queued but not yet downloaded recording')
+    query(js, 'Joro Wizkid')
+    wait(js, "(document.querySelector('#musicMsg')?.textContent||'').includes('No downloaded songs match')"
+             " && !document.querySelector('#musicTorrGrid .music-result-v47')",
+         'Offline Find fell back to the bundled catalogue instead of Downloads')
+    if js("window.__offlineSearchCalls.some(path=>path.startsWith('/api/mobile/music-search'))"):
+        raise RuntimeError('Offline Find made an online YouTube Music request')
+
+    js(f"OfflineMusic.queue('delete',{json.dumps(saved['key'])})")
+    js(f"OfflineMusic.queue('remove',{json.dumps(queued['key'])})")
+    wait(js, "JSON.parse(OfflineMusic.library()).tracks.length===0", 'Offline search fixtures were not cleaned up')
     click(js, '#musicClear')
-    print('::notice::PASS instant and submitted Find keep curated singles and both Calm Down editions, without altering Downloads keys')
+    print('::notice::PASS offline Find searches and plays saved downloads only; queued/catalogue matches stay hidden and no online request is made')
 
 
 def check_cold_seek(js, track, seconds):
@@ -876,14 +903,16 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
         if not js("!document.querySelector('#music-shelf-trending-now').hidden"):
             raise RuntimeError('Missing v90 trending shelf')
         print('::notice::PASS full v90 launch, Movies, Library and Settings; Find uses the original Music hero, 14 genres and shelves')
-        check_find(js)
+        check_find(js, tones[ESPRESSO])
 
-        query(js, 'Sabrina Carpenter')
-        wait(js, "!!document.querySelector('.music-artist-card-v63') && !!document.querySelector('[data-album-open-v63=\"1752214909\"]')", 'Structured v90 artist and album results missing')
-        click(js, '[data-album-open-v63="1752214909"]')
-        ordered = js("[...document.querySelectorAll('.music-album-tracklist-v63 strong')].map(n=>n.textContent)")
+        wait(js, "!!musicAlbumCatalogV63?.byId.get('1752214909')", 'The included v90 album browser did not load')
+        ordered = js("musicAlbumCatalogV63.byId.get('1752214909').rawTracks.map(track=>track[0])")
         if len(ordered) != 12 or ordered[6] != ESPRESSO:
             raise RuntimeError(f'Wrong v90 Short n’ Sweet tracklist: {ordered}')
+        if not js("(()=>{const catalog=musicAlbumCatalogV63,album=catalog.byId.get('1752214909');"
+                  "document.querySelector('#musicSearchPane').hidden=false;renderMusicAlbumDetailV63(album,catalog);return true})()"):
+            raise RuntimeError('Could not open the included album from the offline browser')
+        wait(js, "!!document.querySelector('.music-album-detail-v63 [data-album-download-v63]')", 'Album detail did not render')
         click(js, '.music-album-detail-v63 [data-album-download-v63]')
         album = entries(js)
         if [track['title'] for track in album] != ordered or len({t['batch'] for t in album}) != 1:
@@ -892,14 +921,9 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
             js(f"OfflineMusic.queue('remove',{json.dumps(track['key'])})")
         click(js, '#musicClear')
         query(js, 'Short n Sweet', submit=False)
-        instant = '#musicInstantV76:not([hidden]) [data-kind="album"] [aria-label*="Short n"]:not(:disabled)'
-        wait(js, f'!!document.querySelector({json.dumps(instant)})', 'Instant album control missing')
-        click(js, instant)
-        tracks = entries(js)
-        if [t['key'] for t in tracks] != [t['key'] for t in album] or len({t['batch'] for t in tracks}) != 1:
-            raise RuntimeError('Instant album control did not queue the same exact ordered batch')
-        for track in tracks:
-            js(f"OfflineMusic.queue('remove',{json.dumps(track['key'])})")
+        wait(js, "(document.querySelector('#musicInstantV76')?.textContent||'').includes('No downloaded songs match')"
+                 " && !document.querySelector('#musicInstantV76 [data-kind=album]')",
+             'Offline instant search exposed a bundled album that is not downloaded')
         click(js, '#musicClear')
         click(js, '#musicGenreChips button:first-child')
         wait(js, "!document.querySelector('#viewMusicGenre').hidden && !!document.querySelector('[data-genre-queue]')", 'Original v90 genre page did not open')
@@ -909,29 +933,17 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
             raise RuntimeError('Genre Queue all did not produce one 30-track batch')
         for track in genre:
             js(f"OfflineMusic.queue('remove',{json.dumps(track['key'])})")
-        click(js, '#om-tab-find')
-        query(js, KWAKU)
-        single = f'#musicTorrGrid [aria-label="Queue {KWAKU}"]'
-        wait(js, f'!!document.querySelector({json.dumps(single)})', 'v90 single-song control missing')
-        click(js, single)
-        tracks = entries(js)
-        if len(tracks) != 1 or tracks[0]['title'] != KWAKU or tracks[0]['state'] != 'offline':
-            raise RuntimeError(f'Single song was not explicitly queued: {tracks}')
-        js(f"OfflineMusic.queue('remove',{json.dumps(tracks[0]['key'])})")
-        wait(js, f'!!document.querySelector({json.dumps(single)})', 'Single-song status did not refresh')
-        click(js, '#om-select-tools button:first-child')
-        query(js, KWAKU)
-        first = f'[aria-label="Select {KWAKU}"]'
-        wait(js, f'!!document.querySelector("#musicTorrGrid " + {json.dumps(first)})', 'v90 search did not expose Kwaku')
-        click(js, '#musicTorrGrid ' + first)
-        query(js, ESPRESSO, submit=False)
-        second = f'#musicInstantV76 [aria-label="Select {ESPRESSO}"]'
-        wait(js, f'!!document.querySelector({json.dumps(second)})', 'Instant v90 results did not expose Espresso')
-        click(js, second)
-        click(js, '#om-select-tools button:last-child')
+        retry_tracks = [
+            dict(ref='fixture:retry:kwaku', title=KWAKU, artist='Black Sherif', album='Retry Fixture',
+                 seconds=TRACKS[KWAKU][1], number=1, total=2),
+            dict(ref='album:1752214909:1:7', title=ESPRESSO, artist='Sabrina Carpenter', album='Short n’ Sweet',
+                 albumId='1752214909', seconds=TRACKS[ESPRESSO][1], disc=1, number=7, total=12),
+        ]
+        retry_request = json.dumps(dict(tracks=retry_tracks, label='Retry fixtures'))
+        js(f"OfflineMusic.queue('enqueue',{json.dumps(retry_request)})")
         pending = entries(js)
         if [track['title'] for track in pending] != [KWAKU, ESPRESSO] or any(t['state'] != 'offline' for t in pending):
-            raise RuntimeError(f'Selected exact tracks are not both queued offline: {pending}')
+            raise RuntimeError(f'Synthetic retry recordings did not queue offline: {pending}')
         click(js, '#om-pause')
         if not all(t['state'] == 'paused' for t in entries(js)):
             raise RuntimeError('Pause did not stop pending jobs')
@@ -940,7 +952,7 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
             raise RuntimeError('Resume ignored the network restriction')
         if not js("document.querySelector('#musicInstantV76').hidden"):
             raise RuntimeError('Search suggestions leaked into Downloads')
-        print('::notice::PASS v90 artist/album/instant search, direct single-song queue, genre batch, both album paths and grouped selection/pause')
+        print('::notice::PASS offline saved-only Find, v90 album browsing and queue batches, plus retry and pause fixtures')
     force_stop()
     # A complete-looking file in staging is not a completed helper run in this attempt.
     stage(pending[0], tones[KWAKU])
@@ -1027,9 +1039,10 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
         click(js, '#om-stop')
         wait(js, "!JSON.parse(OfflineMusic.player()).key", 'Stop did not clear the local player')
         click(js, '#om-tab-find')
-        query(js, 'Sabrina Carpenter')
-        wait(js, '!!document.querySelector(\'[data-album-open-v63="1752214909"]\')', 'Original album search missing after restart')
-        click(js, '[data-album-open-v63="1752214909"]')
+        wait(js, "!!musicAlbumCatalogV63?.byId.get('1752214909')", 'The included album catalogue was not available offline')
+        js("(()=>{const catalog=musicAlbumCatalogV63,album=catalog.byId.get('1752214909');"
+           "document.querySelector('#musicSearchPane').hidden=false;renderMusicAlbumDetailV63(album,catalog)})()")
+        wait(js, '!!document.querySelector(\'.music-album-detail-v63 [data-album-download-v63]\')', 'Offline album detail did not open')
         selector = '.music-album-detail-v63 [data-album-download-v63]'
         if js(f'document.querySelector({json.dumps(selector)}).textContent') != 'Queue missing':
             raise RuntimeError('Partial album did not offer Queue missing')
@@ -1074,6 +1087,90 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
             for track in pending:
                 verify_bytes(track, tones[track['title']])
         print('::notice::PASS separate install opened the Offline app and left the original Collection intact')
+
+
+def online_search_trial(apk, package=SIDE_PKG):
+    """Exercise online-only song and artist searches in the actual offline-download app."""
+    p11.adb('install', '-r', apk, timeout=100)
+    airplane(False)
+    try:
+        with page(package) as js:
+            open_music(js)
+            wait(js, 'JSON.parse(OfflineMusic.library()).connected===true', 'No Android Internet transport for online Find')
+            click(js, '#om-tab-find')
+            if not js("document.querySelector('#viewMusic .music-hero-meta-v47').textContent.includes('Online · YouTube Music source')"):
+                raise RuntimeError('Connected Find did not advertise online YouTube Music search')
+            js("(()=>{window.__onlineMusicSearchCalls=[];const request=window.bbxAndroidRequest;"
+               "window.bbxAndroidRequest=(...args)=>{const path=String(args[0]);"
+               "if(path.startsWith('/api/mobile/music-search'))window.__onlineMusicSearchCalls.push(path);"
+               "return request(...args)};return true})()")
+
+            query(js, 'Blinding Lights The Weeknd', submit=False)
+            instant_hit = wait(js, "(()=>{const panel=document.querySelector('#musicInstantV76');"
+                             "const rows=[...(panel?.querySelectorAll('[data-kind=\"song\"]')||[])];"
+                             "return !panel?.hidden && panel.textContent.includes('Live YouTube Music results')"
+                             " && rows.some(row=>/blinding lights/i.test(row._hit?.track?.title||'')"
+                             " && /^[A-Za-z0-9_-]{11}$/.test(row._hit?.track?.sourceId||''))})()",
+                         'Online instant Find did not return a source-ID-backed Blinding Lights result', 75)
+            click(js, '#musicGo')
+            hit = wait(js, "(()=>{const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
+                          "const card=cards.find(item=>/blinding lights/i.test(item._omTrack?.title||'')"
+                          " && /the weeknd/i.test(item._omTrack?.artist||'')"
+                          " && /^[A-Za-z0-9_-]{11}$/.test(item._omTrack?.source||''));"
+                          "return card && cards.every(item=>/^[A-Za-z0-9_-]{11}$/.test(item._omTrack?.source||''))"
+                          " ? {title:card._omTrack.title,artist:card._omTrack.artist,source:card._omTrack.source,"
+                          "ref:card._omTrack.ref}:null})()",
+                      'Submitted online Find did not retain the selected YouTube Music source ID', 75,
+                      accept=lambda value: isinstance(value, dict) and bool(value.get('source')))
+            if hit['ref'] != f"youtube:{hit['source']}":
+                raise RuntimeError('Online Find changed the source identity after rendering results')
+            print(f"::notice::PASS live online song search: {hit['title']} by {hit['artist']} [{hit['source']}]")
+
+            query(js, 'Taylor Swift')
+            artist_hit = wait(js, "(()=>{const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
+                                "const card=cards.find(item=>/taylor swift/i.test(item._omTrack?.artist||'')"
+                                " && /^[A-Za-z0-9_-]{11}$/.test(item._omTrack?.source||''));"
+                                "return card && cards.every(item=>/^[A-Za-z0-9_-]{11}$/.test(item._omTrack?.source||''))"
+                                " ? {title:card._omTrack.title,artist:card._omTrack.artist,source:card._omTrack.source}:null})()",
+                            'Online artist search did not return source-ID-backed Taylor Swift songs', 75,
+                            accept=lambda value: isinstance(value, dict) and bool(value.get('source')))
+            print(f"::notice::PASS live online artist search: {artist_hit['title']} by {artist_hit['artist']} [{artist_hit['source']}]")
+
+            query(js, 'Firm and strong')
+            state = wait(js, "(()=>{const button=document.querySelector('#musicGo');"
+                             "const message=document.querySelector('#musicMsg')?.textContent||'';"
+                             "return button && !button.disabled && !/Searching/i.test(message)"
+                             " ? {message,results:[...document.querySelectorAll('#musicTorrGrid .music-result-v47')]"
+                             ".map(card=>({title:card._omTrack?.title,artist:card._omTrack?.artist,source:card._omTrack?.source}))}:null})()",
+                         'The requested Firm and strong query did not finish through the online source', 75,
+                         accept=lambda value: isinstance(value, dict))
+            if not re.search(r'YouTube Music result|No YouTube Music matches', state['message'], re.I):
+                raise RuntimeError(f"YouTube Music did not complete the Firm and strong search: {state['message']}")
+            if any(not re.fullmatch(r'[A-Za-z0-9_-]{11}', str(row.get('source') or '')) for row in state['results']):
+                raise RuntimeError('Online Firm and strong results included local rows without YouTube Music source IDs')
+            if not state['results'] or not any(re.search(r'\b(firm|strong|foundation)\b',
+                    f"{row.get('title', '')} {row.get('artist', '')}", re.I) for row in state['results']):
+                raise RuntimeError(f"The live source did not find a relevant Firm and strong result: {state['results'][:5]}")
+            print(f"::notice::Online source response for Firm and strong: {state['message']} · {state['results'][:5]}")
+            expected_queries = {'Blinding Lights The Weeknd', 'Taylor Swift', 'Firm and strong'}
+            requested_queries = {parse_qs(urlsplit(path).query).get('q', [''])[0]
+                                 for path in js('window.__onlineMusicSearchCalls')}
+            if not expected_queries.issubset(requested_queries):
+                raise RuntimeError(f'Find did not request every live YouTube Music query: {sorted(requested_queries)}')
+
+            airplane(True)
+            wait(js, "(()=>{const data=JSON.parse(OfflineMusic.library());"
+                     "return data.connected===false && document.querySelector('#viewMusic .music-hero-meta-v47')"
+                     "?.textContent.includes('Offline · saved downloads only')})()",
+                 'Search did not switch to saved-only mode after disconnecting')
+            with tempfile.TemporaryDirectory() as directory:
+                tone_path = Path(directory) / 'offline-search-fixture.m4a'
+                p11.run('ffmpeg', '-nostdin', '-v', 'error', '-f', 'lavfi', '-i',
+                        f'sine=frequency=880:duration={TRACKS[ESPRESSO][1]}', '-c:a', 'aac',
+                        '-movflags', '+faststart', tone_path, timeout=30)
+                check_find(js, tone_path.read_bytes(), package)
+    finally:
+        airplane(True)
 
 
 def live_search_trial(apk, package=SIDE_PKG):
@@ -1165,11 +1262,20 @@ def live_search_trial(apk, package=SIDE_PKG):
             click(js, '#om-stop')
             wait(js, '!JSON.parse(OfflineMusic.player()).key', 'Stop did not clear offline playback')
             click(js, '#om-tab-find')
+            query(js, f"{hit['title']} {hit['artist']}")
+            wait(js, "(()=>{const message=document.querySelector('#musicMsg')?.textContent||'';"
+                     "const cards=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
+                     "return /saved song.*available offline/i.test(message) && cards.some(card=>"
+                     "card._omTrack?.savedKey && new RegExp(" + json.dumps(re.escape(hit['title'])) + ", 'i').test(card._omTrack?.title||''))})()",
+                 'Offline Find did not find the exact recording saved from the live online result', 20)
+            if js("JSON.parse(OfflineMusic.library()).connected!==false"):
+                raise RuntimeError('Offline saved-result search ran with an Internet connection')
             query(js, 'Joro Wizkid')
             wait(js, "(()=>{const message=document.querySelector('#musicMsg')?.textContent||'';"
-                     "return /included catalogue match/.test(message) && /Joro/i.test(document.querySelector('#musicTorrGrid')?.textContent||'')})()",
-                 'YouTube Music being offline did not fall back to the included v90 catalogue', 20)
-            print('::notice::PASS downloaded result survived restart, played offline, and Find fell back to the included catalogue')
+                     "return /No downloaded songs match/.test(message) && "
+                     "![...document.querySelectorAll('#musicTorrGrid .music-result-v47')].some(card=>/joro/i.test(card.textContent))})()",
+                 'Offline Find substituted the included catalogue for a song not saved on this device', 20)
+            print('::notice::PASS live online result was saved, survived restart, played offline, and was searchable only from Downloads')
     finally:
         airplane(True)
 
@@ -1233,14 +1339,17 @@ if __name__ == '__main__':
     args.add_argument('apk', type=Path)
     mode = args.add_mutually_exclusive_group()
     mode.add_argument('--live', action='store_true')
-    mode.add_argument('--live-search', action='store_true', help='Verify corrected online Find results, selected-ID queueing and offline fallback')
+    mode.add_argument('--online-search', action='store_true', help='Verify live online song/artist search and saved-only offline Find')
+    mode.add_argument('--live-search', action='store_true', help='Verify live selected-ID download, restart playback, and saved-only offline Find')
     mode.add_argument('--upgrade-from', type=Path, help='1.5.4 debug APK signed with the same test key')
     sibling = args.add_mutually_exclusive_group()
     sibling.add_argument('--side-by-side', type=Path, help='x86 sibling of the separately installable release')
     sibling.add_argument('--download-test', type=Path, help='x86 sibling of the separate Download Test APK')
     request = args.parse_args()
     try:
-        if request.live_search:
+        if request.online_search:
+            online_search_trial(request.apk)
+        elif request.live_search:
             live_search_trial(request.apk)
         elif request.live:
             live_trial(request.apk)

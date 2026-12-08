@@ -81,13 +81,38 @@ def normalize_song(row):
     }
 
 
-def search_songs(client, query, limit=30):
-    limit = max(1, min(40, int(limit)))
-    # Keep YouTube Music's normal spelling correction so everyday typos still find songs.
-    response = client.search(query, filter='songs', limit=limit, ignore_spelling=False)
+def normalize_video(row):
+    """Keep YouTube Music video matches as a source-backed fallback when Songs is empty."""
+    if not isinstance(row, dict) or row.get('resultType') != 'video' or row.get('isAvailable') is False:
+        return None
+    if 'PODCAST' in str(row.get('videoType') or '').upper():
+        return None
+    video_id = str(row.get('videoId') or '')
+    title = str(row.get('title') or '').strip()[:240]
+    artists = _artist_names(row.get('artists'))
+    if not artists:
+        artist = str(row.get('artist') or row.get('channel') or '').strip()[:240]
+        artists = [artist] if artist else []
+    artist = ' & '.join(artists)[:240]
+    if not VIDEO_ID.fullmatch(video_id) or not title or not artist:
+        return None
+    artwork = _artwork(row.get('thumbnails'))
+    return {
+        'id':video_id, 'ytId':video_id, 'sourceId':video_id, 'provider':'youtube_music',
+        'sourceType':'video', 'title':title, 'track':title, 'artist':artist, 'artists':artists,
+        'album':_album_name(row.get('album')),
+        'albumId':str((row.get('album') or {}).get('id') or '')
+            if isinstance(row.get('album'), dict) else '',
+        'duration':_duration(row.get('duration_seconds')), 'artwork':artwork, 'thumbnail':artwork,
+    }
+
+
+def _ranked_rows(response, limit, allow_videos=False):
     rows, seen = [], set()
     for item in response if isinstance(response, list) else []:
         row = normalize_song(item)
+        if row is None and allow_videos:
+            row = normalize_video(item)
         if not row or row['sourceId'] in seen:
             continue
         seen.add(row['sourceId'])
@@ -95,6 +120,25 @@ def search_songs(client, query, limit=30):
         if len(rows) >= limit:
             break
     return rows
+
+
+def search_songs(client, query, limit=30):
+    limit = max(1, min(40, int(limit)))
+    # Prefer the dedicated Songs ranking. Some provider queries have only music-video results,
+    # so retry YouTube Music's regular search when Songs has no usable source IDs.
+    try:
+        response = client.search(query, filter='songs', limit=limit, ignore_spelling=False)
+    except Exception as filtered_error:
+        try:
+            response = client.search(query, limit=limit, ignore_spelling=False)
+        except Exception:
+            raise filtered_error
+        return _ranked_rows(response, limit, allow_videos=True)
+    rows = _ranked_rows(response, limit)
+    if rows:
+        return rows
+    response = client.search(query, limit=limit, ignore_spelling=False)
+    return _ranked_rows(response, limit, allow_videos=True)
 
 
 def main():

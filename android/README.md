@@ -15,8 +15,10 @@ when the provider returns no usable song rows. This is meant to behave like ordi
 search, while keeping the original YouTube Music ID attached for playback. Live provider results
 still depend on network availability; the `BlackBox v90 Music helper preview` workflow has an
 optional `verify_live_search` run that exercises the actual Android search bar for both an artist
-and a song. The separate offline-Music APK uses this same provider search when connected while
-keeping its included catalogue fallback and explicit save-to-Downloads workflow.
+and a song. The separate offline-Music APK applies a stricter Find policy: with Internet it returns
+YouTube Music results only, and without Internet it searches only recordings already saved on this
+device. Its included catalogue remains browsable through the v90 shelves and album pages, but is not
+a Find fallback. Results can still be downloaded explicitly to Downloads for offline playback.
 
 The bundled pure-Python runtime and dependency versions are pinned in `vendor/ytmusicapi-runtime.lock`;
 package licenses are listed in `vendor/ytmusicapi-runtime.NOTICES.md`. Run
@@ -35,14 +37,14 @@ preview signing key is not an update key for an older installation. Android 7.0 
 and an up-to-date System WebView are required. The original v90 expiry still applies
 (end of 31 March 2027 UTC).
 
-- **Music → Find** keeps the original v90 Music discovery UI: fourteen genre shelves, instant and
-  structured results, and ordered album tracklists. When connected, instant and submitted searches
-  try YouTube Music Songs first, including corrections such as **Kelvin boy → Kelvyn Boy**; artist
-  names are shown alongside returned tracks. A provider result can be downloaded directly with its
-  selected source ID, including when album or duration metadata is missing. If the provider is
-  unavailable or returns no usable songs, Find falls back to the included album and genre catalogue. Provider tracks are not presented
-  as full album tracklists. Distinct local releases and durations stay separate; no unrelated local
-  song is invented. Download buttons explicitly add a song, selected group, or album. A partial local
+- **Music → Find** keeps the original v90 discovery UI and browsable shelves/albums. While connected,
+  instant, submitted, and genre searches use YouTube Music (Songs first, then its broader search if
+  there are no usable song rows); a provider error or empty result is shown directly rather than
+  replaced with bundled-catalogue matches. Artist searches return source-backed songs. When offline,
+  Find searches and plays only tracks already saved on this device; queued, failed, and bundled-catalogue
+  items are not offline search results. A connected provider result can be downloaded directly with
+  its selected source ID, including when album or duration metadata is missing, and saved for offline
+  playback. Download buttons explicitly add songs, selected groups, or browsed albums. A partial local
   album offers **Play saved** and **Queue missing**. The catalogue holds metadata, not bundled audio.
 - **Downloads** allows five jobs to start together, including five songs that all need a lookup.
   A song occupies one slot from lookup through publication, so a sixth waits for a slot to free up.
@@ -89,13 +91,15 @@ ARM64 APK. Controlled transfers exercise fresh search, the retry limit, pause/re
 also checks playlist continuation behind Android Settings in airplane mode, system media
 Pause/Play, and cleanup on Stop. These tests do not verify live provider downloads on a phone.
 Dispatch the workflow with `verify_live_search=true` to build the `.offline.resolve` APK and search
-YouTube Music for **Blinding Lights by The Weeknd**. The smoke test downloads the selected result into
-Collection, checks its exact source ID across an app restart, replays it offline, and confirms the
-included-catalogue fallback after disconnecting. The offline regression tests separately cover the
-provider's **Kelvin boy → Kelvyn Boy** correction and catalogue fallback. This opt-in check downloads
-and replays a real provider result. Combine it with `publish_apk=true` to also upload the signed
-`.offline.resolve` APK. Dispatch the workflow
-with `verify_live_catalogue=true` to compare a fresh **Espresso** save from the original Find
+YouTube Music for **Blinding Lights by The Weeknd**. This optional check downloads the selected result,
+verifies its source ID across an app restart, replays it offline, and confirms offline Find can search
+that saved track without substituting an unsaved catalogue song. The offline regressions also cover the
+provider's **Kelvin boy → Kelvyn Boy** correction. For a search-only live diagnostic that does not
+attempt an audio download, use `verify_online_search=true`: it checks source-backed results for
+**Blinding Lights by The Weeknd**, **Taylor Swift**, and **Firm and strong**, then verifies downloaded-only
+Find after disconnecting. Combine either search mode with `publish_apk=true` to upload the signed ARM64
+`.offline.resolve` APK. Dispatch the workflow with `verify_live_catalogue=true` to compare a fresh
+**Espresso** save from the original Find
 with a fresh save in the archived-helper pilot. They run on the same x86 emulator without preseeded
 files or account credentials. Full v90 searches by artist and title; the pilot calls the archived
 `audio(id)` method with `51zjlMhdSTE`. Use the isolated fixed-source Save Check for a comparison

@@ -70,45 +70,79 @@ test('Title, artist, release and punctuation normalize without fuzzy substitutio
   assert.equal(search('Joro Beyoncé').songs.length, 0);
 });
 
-test('Instant, submitted, and genre Find searches are wired to hybrid provider-first results', () => {
+test('Instant, submitted, and genre Find use the strict connection-aware source policy', () => {
   assert.match(offlineMusicSource, /search:\s*query\s*=>\s*searchMusicFind\(query,\s*7\)/,
-    'the suggestion path must search YouTube Music before the local catalogue');
+    'the suggestion path must use the same source policy as submitted search');
   assert.match(offlineMusicSource, /getCachedMusicSearchResults\s*=\s*async query\s*=>\s*\(await searchMusicFind\(query,\s*30\)\)\.songs/,
-    'genre-page searches must use the same provider-first search');
+    'genre-page searches must use the same source policy');
+  assert.match(offlineMusicSource, /find\.searchForConnection\(text/,
+    'Find must select online or saved-download search based on connectivity');
+  assert.match(offlineMusicSource, /connected:data\.connected !== false/,
+    'connected searches must not be routed through the offline library');
+  assert.match(offlineMusicSource, /downloads:saved/,
+    'offline searches must use only rows saved on this device');
   const submitted = offlineMusicSource.indexOf('searchMusic = async (...args) => {');
-  assert.notEqual(submitted, -1, 'submitted Find must replace the structured-catalogue early return');
+  assert.notEqual(submitted, -1, 'submitted Find must replace the structured-catalogue search');
   assert.match(offlineMusicSource.slice(submitted), /await searchMusicFind\(query,\s*30\)/,
-    'submitted Find must run the hybrid search before rendering');
+    'submitted Find must use the connection-aware search path');
   assert.match(offlineMusicSource, /selectedProviderId\(item\)/,
-    'provider results must retain a validated YouTube Music source ID');
+    'online results must retain a validated YouTube Music source ID');
   assert.match(offlineMusicSource, /`youtube:\$\{source\}`/,
     'provider IDs must form a distinct offline recording reference');
-  assert.match(offlineMusicSource, /const action = track\.source \? 'Download' : 'Queue'/,
-    'a live result should offer an explicit download action rather than only an abstract queue action');
+  assert.match(offlineMusicSource, /const action = offlineSaved \? 'Play' : track\.source \? 'Download' : 'Queue'/,
+    'saved offline matches must play; online provider results must offer download');
+  assert.match(offlineMusicSource, /appendOneMusicTrackToQueue = item => \{[\s\S]*?item\?\.offlineSavedKey[\s\S]*?play\('play', row\.key\)/,
+    'the saved-download action on an offline result must play the exact saved file');
+  assert.match(offlineMusicSource, /Online: search YouTube Music/,
+    'the connected-mode UI must identify the online source');
+  assert.match(offlineMusicSource, /Offline: search songs already saved/,
+    'the offline-mode UI must state that only saved songs are searchable');
 });
 
-test('A YouTube Music spelling correction supplies artist and song hits ahead of the local miss', async () => {
+test('Online Find returns source results only, even when empty, and propagates source errors', async () => {
   const row = {id:'abcDEF12345', ytId:'abcDEF12345', sourceId:'abcDEF12345', provider:'youtube_music',
     title:'Odo', track:'Odo', artist:'Kelvyn Boy', album:'', duration:0};
-  const result = await find.hybrid('Kelvin boy', {
-    local:async (query, limit) => search(query, limit),
-    provider:async () => [row], limit:7,
-  });
+  const download = {state:'saved', key:'saved-key', ref:'youtube:abcDEF12345', title:'Odo', artist:'Kelvyn Boy'};
+  let usedDownloads = false;
+  const result = await find.searchForConnection('Kelvin boy', {connected:true,
+    downloads:() => { usedDownloads = true; return [download]; }, provider:async () => [row], limit:7});
   assert.equal(result.source, 'youtube_music');
   assert.equal(result.artists[0].name, 'Kelvyn Boy');
   assert.equal(result.songs[0].track, 'Odo');
   assert.equal(result.songs[0].sourceId, 'abcDEF12345');
   assert.equal(result.songs[0].album, '', 'Optional album metadata must not discard a provider hit');
   assert.equal(result.songs[0].duration, 0, 'The selected source ID can identify a provider result without duration metadata');
+  assert.equal(usedDownloads, false, 'connected searches must not show saved or catalogue fallback results');
+
+  const empty = await find.searchForConnection('Joro Wizkid', {connected:true,
+    downloads:() => [download], provider:async () => [], limit:7});
+  assert.equal(empty.source, 'youtube_music');
+  assert.deepEqual(Array.from(empty.songs), [], 'an online miss must not be filled from the packaged catalogue');
+  await assert.rejects(find.searchForConnection('Joro Wizkid', {connected:true,
+    downloads:() => [download], provider:async () => { throw new Error('source unavailable'); }}), /source unavailable/);
 });
 
-test('An empty or unavailable provider falls back to the included catalogue', async () => {
-  const local = async (query, limit) => search(query, limit);
-  for (const provider of [async () => [], async () => { throw new Error('offline'); }]) {
-    const result = await find.hybrid('Joro Wizkid', {local, provider, limit:7});
-    assert.equal(result.source, 'catalogue');
-    assert.equal(result.songs[0].track, 'Joro');
-  }
+test('Offline Find searches only already-saved recordings, including title, artist, and album', async () => {
+  const library = [
+    {state:'saved', key:'saved-key', ref:'youtube:abcDEF12345', title:'Odo', artist:'Kelvyn Boy', album:'Rare Love', seconds:198, source:'abcDEF12345'},
+    {state:'queued', key:'queued-key', ref:'pick:705337482', title:'Joro', artist:'Wizkid', album:'Made in Lagos', seconds:173},
+    {state:'failed', key:'failed-key', ref:'youtube:ZYXWVUTSRQP', title:'Popular Song', artist:'Famous Artist', album:'Hits', seconds:180},
+  ];
+  let usedProvider = false;
+  const result = await find.searchForConnection('Kelvyn', {connected:false, downloads:() => library,
+    provider:async () => { usedProvider = true; return []; }, limit:7});
+  assert.equal(result.source, 'downloads');
+  assert.equal(result.songs.length, 1);
+  assert.equal(result.songs[0].title, 'Odo');
+  assert.equal(result.songs[0].ref, 'youtube:abcDEF12345');
+  assert.equal(result.songs[0].offlineSavedKey, 'saved-key');
+  assert.equal(result.songs[0].provider, 'offline_saved');
+  assert.equal(result.artists[0].name, 'Kelvyn Boy');
+  assert.equal(usedProvider, false, 'offline searches must not make a provider request');
+  assert.equal(find.downloadedResults('Rare Love', library).songs[0].title, 'Odo', 'saved album names may find a downloaded song');
+  assert.deepEqual(Array.from(find.downloadedResults('Joro Wizkid', library).songs), [],
+    'queued items and included-catalogue matches are not searchable offline');
+  assert.equal(search('Joro Wizkid').songs[0].title, 'Joro', 'the fixture catalogue deliberately contains this excluded offline hit');
 });
 
 test('An exact artist retains its album catalogue, and Unicode titles remain searchable', () => {

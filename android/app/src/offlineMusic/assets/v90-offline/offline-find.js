@@ -1,4 +1,4 @@
-/* Search YouTube Music when connected; keep the included catalogue as a local fallback. */
+/* Search YouTube Music online; while offline, search only recordings already saved on this device. */
 (() => {
   'use strict';
   const text = value => String(value || '').normalize('NFKD').toLowerCase()
@@ -91,22 +91,64 @@
       exactTitleAlbums:[], exactAlbum:null, curatedHits:[], tracks:songs, songs, source:'youtube_music'};
   }
 
-  async function hybrid(query, {local, provider, limit = 30} = {}) {
-    const fallbackPromise = Promise.resolve().then(() => local(query, limit))
-      .then(result => ({result}), error => ({error}));
-    if (typeof provider === 'function') {
-      try {
-        const result = providerResult(query, await provider(query), limit);
-        if (result.songs.length) return result;
-      } catch { /* A failed live search must never block included songs. */ }
+  function downloadedResults(query, rows, limit = 30) {
+    const candidates = (Array.isArray(rows) ? rows : [])
+      .filter(row => row?.state === 'saved' && row.key && row.ref)
+      .map(row => {
+        const title = String(row.title || row.track || '').trim();
+        const artwork = String(row.art || row.artwork || row.thumbnail || '');
+        return {...row, title, track:title, artist:String(row.artist || row.channel || '').trim(),
+          album:String(row.album || '').trim(), duration:Number(row.seconds ?? row.duration) || 0,
+          artwork, thumbnail:artwork, offlineSavedKey:String(row.key), provider:'offline_saved'};
+      }).filter(row => row.title && row.artist);
+    const q = text(spelling(query)), terms = q.split(' ').filter(Boolean);
+    const fieldQuality = (term, field) => {
+      const values = text(field).split(' ').filter(Boolean);
+      if (values.includes(term)) return 1;
+      return term.length >= 2 && values.some(value => value.startsWith(term)) ? .8 : 0;
+    };
+    const ranked = candidates.map((row, index) => {
+      const title = text(name(row)), performer = text(artist(row)), album = text(row.album);
+      let score = 0;
+      for (const term of terms) {
+        const quality = Math.max(fieldQuality(term, title) * 4,
+          fieldQuality(term, performer) * 3, fieldQuality(term, album) * 2);
+        if (!quality) return null;
+        score += quality;
+      }
+      if (title === q) score += 12;
+      else if (title.includes(q)) score += 8;
+      if (performer === q) score += 8;
+      else if (performer.includes(q)) score += 5;
+      if (album === q) score += 4;
+      return {row, index, score};
+    }).filter(Boolean).sort((a,b) => b.score-a.score || a.index-b.index);
+    const maximum = Math.max(1, Math.min(60, Number(limit) || 30));
+    const songs = ranked.slice(0, maximum).map(hit => hit.row);
+    const seen = new Set(), artists = [];
+    for (const item of songs) {
+      const label = artist(item), key = text(label);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      artists.push({name:label, key, albums:[], provider:'offline_saved', savedCount:songs.filter(row => text(artist(row)) === key).length});
     }
-    const fallback = await fallbackPromise;
-    if (fallback.error) throw fallback.error;
-    return {...fallback.result, source:'catalogue'};
+    return {query, q, artistExact:null, artists:artists.slice(0,8), albums:[],
+      exactTitleAlbums:[], exactAlbum:null, curatedHits:[], tracks:songs, songs, source:'downloads'};
+  }
+
+  async function searchForConnection(query, {connected, downloads, provider, limit = 30} = {}) {
+    if (!connected) {
+      const rows = typeof downloads === 'function' ? downloads() : downloads;
+      return downloadedResults(query, rows, limit);
+    }
+    if (typeof provider !== 'function') throw new Error('YouTube Music search is unavailable. Check your connection and try again.');
+    // Online searches are source-only. An empty or failed provider response must never be
+    // disguised as a match from the packaged catalogue or this device's saved library.
+    return providerResult(query, await provider(query), limit);
   }
 
   // Keep the v90 suggestion styling and control roles, but use the same results as Search.
-  function wire(input, {search, visible, artwork, activate, render}) {
+  function wire(input, {search, visible, artwork, activate, render, searching}) {
     const element = (type, classes, copy) => {
       const item = document.createElement(type);
       if (classes) item.className = classes;
@@ -156,14 +198,16 @@
       const seconds = Math.round(Number(item.duration));
       const duration = seconds > 0 ? ` · ${Math.floor(seconds/60)}:${String(seconds%60).padStart(2,'0')}` : '';
       copy.append(element('strong', '', label), element('small', '', kind === 'artist' ? item.provider === 'youtube_music'
-        ? 'YouTube Music artist result' : `${item.albums.length} indexed releases`
+        ? 'YouTube Music artist result' : item.provider === 'offline_saved'
+          ? `${item.savedCount} saved ${item.savedCount === 1 ? 'song' : 'songs'}` : `${item.albums.length} indexed releases`
         : kind === 'album' ? `${item.artist} · ${item.rawTracks.length} tracks`
         : `${credits(item)}${item.album ? ` · ${item.album}` : ''}${duration}`));
       row.append(cover, copy);
       if (kind !== 'artist') {
-        const button = element('button', 'music-instant-add-v76', '↓');
+        const saved = kind === 'song' && !!item.offlineSavedKey;
+        const button = element('button', 'music-instant-add-v76', saved ? '▶' : '↓');
         button.type = 'button'; button.dataset.instantAction = 'add';
-        button.setAttribute('aria-label', `Queue ${label}`); row.append(button);
+        button.setAttribute('aria-label', saved ? `Play ${label}` : `Queue ${label}`); row.append(button);
         if (kind === 'song') {
           const play = element('span', 'music-instant-play-v76', '▶');
           play.setAttribute('aria-hidden', 'true'); row.append(play);
@@ -172,20 +216,28 @@
       rows.push(row); panel.append(row);
     }
     async function populate(value, ticket) {
-      panel.replaceChildren(element('div', 'music-instant-empty-v76', 'Searching YouTube Music and the included catalogue…'));
+      const activity = typeof searching === 'function' ? searching() : 'Searching YouTube Music…';
+      panel.replaceChildren(element('div', 'music-instant-empty-v76', activity));
       panel.hidden = false; input.setAttribute('aria-expanded', 'true'); position();
-      let result;
-      try { result = await search(value); } catch { /* Find can still report a catalogue load error on submit. */ }
+      let result, failed = false;
+      try { result = await search(value); } catch { failed = true; }
       if (ticket !== generation || !visible()) return;
       panel.replaceChildren(); rows = []; cursor = -1;
       input.removeAttribute('aria-activedescendant');
       if (result?.source === 'youtube_music')
-        panel.append(element('div', 'music-instant-note-v76', 'YouTube Music results · use ↓ to add a song to Downloads.'));
-      const groups = result ? [['ARTISTS', 'artist', result.artists.slice(0,5)], ['ALBUMS', 'album', result.albums.slice(0,7)],
-        ['SONGS', 'song', result.songs.slice(0,7).map(track => ({track}))]] : [];
+        panel.append(element('div', 'music-instant-note-v76', 'Live YouTube Music results · use ↓ to download a song.'));
+      else if (result?.source === 'downloads')
+        panel.append(element('div', 'music-instant-note-v76', 'Offline mode · searching songs saved on this device only.'));
+      const groups = result ? [['ARTISTS', 'artist', (result.artists || []).slice(0,5)], ['ALBUMS', 'album', (result.albums || []).slice(0,7)],
+        ['SONGS', 'song', (result.songs || []).slice(0,7).map(track => ({track}))]] : [];
       for (const [label, kind, items] of groups) if (items.length) { heading(label); items.forEach(item => addRow(kind, item)); }
-      if (!rows.length) panel.append(element('div', 'music-instant-empty-v76',
-        result ? 'No match online or in the included v90 catalogue.' : 'Could not open the included v90 catalogue.'));
+      if (!rows.length) {
+        const message = failed ? 'YouTube Music search is unavailable. Check your connection and try again.'
+          : result?.source === 'downloads' ? 'No downloaded songs match. Connect to search YouTube Music.'
+          : result?.source === 'youtube_music' ? 'No YouTube Music matches. Try a different song or artist.'
+          : 'Music search returned no results.';
+        panel.append(element('div', 'music-instant-empty-v76', message));
+      }
       panel.hidden = false; input.setAttribute('aria-expanded', 'true');
       position(); render();
     }
@@ -229,5 +281,5 @@
     return {close};
   }
 
-  window.BbxOfflineFind = {index, wire, credits, providerResult, hybrid};
+  window.BbxOfflineFind = {index, wire, credits, providerResult, downloadedResults, searchForConnection};
 })();
