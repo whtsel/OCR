@@ -1064,9 +1064,10 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
         if remaining != [title for title in ordered if title != ESPRESSO]:
             raise RuntimeError(f'Partial album queued the wrong tracks: {remaining}')
         print('::notice::PASS partial album played its saved recording and queued exactly the remaining tracks')
-    if 'Initializing packaged v90 helper' in p11.adb('logcat', '-d', '-s', 'BlackBoxMusic'):
-        raise RuntimeError('Cold offline listening unexpectedly started the downloader')
-    print('::notice::PASS cold offline listening did not initialize the download helper')
+    music_log = p11.adb('logcat', '-d', '-s', 'BlackBoxMusic')
+    if 'helper ready, resolve' in music_log:
+        raise RuntimeError('Cold offline listening unexpectedly started a download resolution')
+    print('::notice::PASS cold offline listening did not start a download resolution (local search warm-up is allowed)')
     check_background()
     with page() as js:
         open_music(js)
