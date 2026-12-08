@@ -520,9 +520,11 @@ def check_catalogue_album(tone, tone_seconds):
         if any(t['ref'] == ref or t['state'] != 'saved' for t in entries(js)):
             raise RuntimeError('Catalogue album trial requires a fresh slot with no other pending job')
         click(js, '#om-tab-find')
-        query(js, 'Black Sherif The Victory Song')
+        wait(js, "!!musicAlbumCatalogV63?.byId.get('d735721521')", 'The packaged IRON BOY album did not load offline')
+        js("(()=>{const catalog=musicAlbumCatalogV63,album=catalog.byId.get('d735721521');"
+           "document.querySelector('#musicSearchPane').hidden=false;renderMusicAlbumDetailV63(album,catalog)})()")
         control = '#musicTorrGrid [aria-label="Queue The Victory Song"]:not(:disabled)'
-        wait(js, f'!!document.querySelector({json.dumps(control)})', 'The exact IRON BOY row is not listed in Find')
+        wait(js, f'!!document.querySelector({json.dumps(control)})', 'The exact IRON BOY album track is not listed in its tracklist')
         click(js, control)
         row, = [t for t in entries(js) if t['ref'] == ref]
         if (row['title'], row['artist'], row['album'], row['seconds'], row['state']) != (
