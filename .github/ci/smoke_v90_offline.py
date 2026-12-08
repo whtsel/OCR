@@ -387,6 +387,10 @@ def check_find(js, tone, package=PKG):
     js("OfflineMusic.queue('pause','')")  # Refresh the library snapshot after staging a test-only saved file.
     wait(js, f"JSON.parse(OfflineMusic.library()).tracks.find(t=>t.key==={json.dumps(saved['key'])})?.state==='saved'",
          'The offline search fixture did not appear in the saved library')
+    click(js, '#om-tab-collection')
+    wait(js, "document.querySelector('#om-saved').textContent.includes('Offline Find Fixture')",
+         'The offline Find fixture did not reach the Collection view')
+    click(js, '#om-tab-find')
 
     query(js, 'Offline Find Fixture')
     wait(js, f"(()=>{{const rows=[...document.querySelectorAll('#musicTorrGrid .music-result-v47')];"
