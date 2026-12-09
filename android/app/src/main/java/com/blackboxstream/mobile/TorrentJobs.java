@@ -59,6 +59,19 @@ final class TorrentJobs {
 
     static boolean streaming(MediaEntry e) { return received(e) > 0; }
     static long received(MediaEntry e) { TorrentTransfer.Pieces p = STREAMS.get(e.transfer); return p == null ? 0 : p.received(); }
+    static TorrentMeta.Item selectedFile(Context context, MediaEntry e) throws IOException {
+        String[] fields = e == null ? new String[0] : e.source.split(":");
+        if (fields.length != 3 || !fields[1].matches("[0-9a-f]{40}") || !fields[2].matches("[0-9]{1,4}"))
+            throw new IOException("Invalid torrent selection.");
+        TorrentMeta meta;
+        try { meta = TorrentMeta.read(TorrentMeta.slurp(new FileInputStream(descriptor(context, fields[1])), 4 * 1024 * 1024)); }
+        catch (IOException missing) { throw new IOException("Open the magnet or .torrent again to restore its verified metadata."); }
+        int index = Integer.parseInt(fields[2]);
+        if (index >= meta.items.size() || !TorrentMeta.hex(meta.hash).equals(fields[1])) throw new IOException("Invalid torrent selection.");
+        TorrentMeta.Item item = meta.items.get(index);
+        if (!item.playable()) throw new IOException("This torrent file is not a supported media selection.");
+        return item;
+    }
     static MediaBytes open(MediaEntry e) throws IOException {
         TorrentTransfer.Pieces p = STREAMS.get(e.transfer);
         if (p == null) throw new IOException("The download hasn't reached a seeder yet.");

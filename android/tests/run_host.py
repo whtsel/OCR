@@ -158,7 +158,7 @@ def main():
         classes = temp / 'classes'
         classes.mkdir()
         sources = [str(MAIN / nm) for nm in ('MediaEntry.java', 'MediaSources.java', 'OfflineTransfer.java', 'Bencode.java', 'TorrentMeta.java',
-                                                      'TorrentNetwork.java', 'TorrentWebSeed.java', 'TorrentTransfer.java', 'MediaBytes.java')]
+                                                      'TorrentNetwork.java', 'TorrentWebSeed.java', 'TorrentTransfer.java', 'MediaBytes.java', 'MediaRange.java', 'FileMediaBytes.java')]
         sources.append(str(ROOT / 'tests/HostChecks.java'))
         if os.environ.get('ECJ_JAR'):
             boot = os.environ['ANDROID_JAR']

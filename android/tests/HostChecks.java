@@ -69,6 +69,62 @@ public final class HostChecks {
                 new ByteArrayInputStream(new byte[MediaSources.MAX_PLAYLIST_BYTES + 1]), null));
     }
 
+    private static void mediaRanges() throws Exception {
+        byte[] bytes = "0123456789".getBytes(StandardCharsets.US_ASCII);
+        class Memory implements MediaBytes {
+            boolean closed;
+            @Override public long size() { return bytes.length; }
+            @Override public int read(long offset, byte[] out, int start, int count) {
+                if (offset >= bytes.length) return -1;
+                int n = (int) Math.min(count, bytes.length - offset);
+                System.arraycopy(bytes, (int) offset, out, start, n);
+                return n;
+            }
+            @Override public void close() { closed = true; }
+        }
+        Memory media = new Memory();
+        MediaRange range = MediaRange.parse("bytes=2-5", bytes.length);
+        check("browser video range parses an exact inclusive interval", range != null && range.partial
+                && range.start == 2 && range.length == 4 && range.contentRange().equals("bytes 2-5/10"));
+        try (java.io.InputStream in = range.open(media)) {
+            check("browser video range reads only the verified requested bytes",
+                    Arrays.equals(new byte[] {'2','3','4','5'}, TorrentMeta.slurp(in, 100)));
+        }
+        check("closing a browser video response releases its media reader", media.closed);
+        MediaRange suffix = MediaRange.parse("bytes=-3", bytes.length);
+        try (java.io.InputStream in = suffix.open(new Memory())) {
+            check("browser video supports suffix ranges used for trailing MP4 metadata",
+                    "789".equals(new String(TorrentMeta.slurp(in, 100), StandardCharsets.US_ASCII)));
+        }
+        MediaRange full = MediaRange.parse(null, bytes.length);
+        check("browser video supports a full sequential stream when WebView omits Range",
+                full != null && !full.partial && full.length == bytes.length);
+        check("browser video clips an open-ended range to the file size",
+                MediaRange.parse("bytes=8-", bytes.length).contentRange().equals("bytes 8-9/10"));
+        check("browser video rejects unsatisfiable and multipart ranges",
+                MediaRange.parse("bytes=10-", bytes.length) == null && MediaRange.parse("bytes=0-1,4-5", bytes.length) == null);
+        check("browser video rejects malformed ranges and empty media",
+                MediaRange.parse("bytes=x-y", bytes.length) == null && MediaRange.parse("bytes=0-1", 0) == null);
+
+        File local = File.createTempFile("bbx-media-range-", ".mp4");
+        try {
+            Files.write(local.toPath(), bytes);
+            byte[] chunk = new byte[4];
+            try (MediaBytes offline = new FileMediaBytes(local)) {
+                check("offline browser reader opens the exact completed-copy size", offline.size() == bytes.length);
+                check("offline browser reader supports random byte seeks", offline.read(6, chunk, 0, chunk.length) == 4
+                        && Arrays.equals(new byte[] {'6','7','8','9'}, chunk));
+                check("offline browser reader clips reads at end of file", offline.read(8, chunk, 0, chunk.length) == 2
+                        && chunk[0] == '8' && chunk[1] == '9');
+                check("offline browser reader reports EOF past the verified copy", offline.read(bytes.length, chunk, 0, 1) == -1);
+            }
+            try (java.io.InputStream in = MediaRange.parse("bytes=7-9", bytes.length).open(new FileMediaBytes(local))) {
+                check("offline copies use the same bounded range response as live torrents",
+                        "789".equals(new String(TorrentMeta.slurp(in, 100), StandardCharsets.US_ASCII)));
+            }
+        } finally { local.delete(); }
+    }
+
     private static void webSeeds(String base, String hash, File path, byte[] video) throws Exception {
         String magnet = "magnet:?xt=urn:btih:";
         TorrentNetwork network = new TorrentNetwork(() -> false, Collections.emptyList());
@@ -98,6 +154,7 @@ public final class HostChecks {
 
     public static void main(String[] args) throws Exception {
         parsers();
+        mediaRanges();
         File sourceDir = new File(args[1]);
         File part = new File(args[2], "file.part");
         File tag = new File(args[2], "file.tag");

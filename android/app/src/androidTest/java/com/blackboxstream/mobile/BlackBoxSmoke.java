@@ -1494,6 +1494,7 @@ public final class BlackBoxSmoke extends Instrumentation {
         Downloads.deleteCopy(app, entry);
         Activity desktop = launch(V90Activity.class, null);
         Activity screen = null;
+        Activity cachedScreen = null;
         try {
             WebView web = ui(() -> findWeb(desktop.getWindow().getDecorView()));
             await("v90 settings is ready for a magnet", 14000, () -> jsTrue(web, "!!window.bbxAndroidOpen && document.querySelector('#engineDot.ok')"));
@@ -1502,10 +1503,25 @@ public final class BlackBoxSmoke extends Instrumentation {
                     "(document.querySelector('#settingsBtn').click(),document.querySelector('#uri').value=" + JSONObject.quote(magnet)
                             + ",document.querySelector('#addBtn').click(),true)"));
             screen = waitForMonitorWithTimeout(monitor, 27000);
-            assertPass("The v90 magnet lookup starts the native player with its selected file", screen != null);
-            await("v90 plays verified TCP peer pieces before the offline copy is complete", 55000, () -> ui(() -> engine.entry() != null
-                    && entry.id.equals(engine.entry().id) && engine.ready() && engine.videoWidth() == 640
-                    && engine.renderedVideo() && engine.playing() && engine.position() > 500 && !db.isOffline(entry)));
+            assertPass("The v90 magnet lookup opens the selected movie in PlayerActivity", screen != null);
+            Activity movieScreen = screen;
+            WebView movie = ui(() -> findWeb(movieScreen.getWindow().getDecorView()));
+            assertPass("Torrent movies use the isolated same-origin browser player", movie != null);
+            assertPass("Movie playback keeps the native Android fallback available", ui(() -> {
+                TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android player");
+                return fallback != null && fallback.getVisibility() == View.VISIBLE;
+            }));
+            await("v90 browser streams verified TCP torrent pieces before the offline copy is complete", 55000,
+                    () -> jsTrue(movie, "(()=>{const v=document.querySelector('#movie');return !!v && v.videoWidth===640"
+                            + " && v.readyState>=2 && !v.paused && v.currentTime>0.5})()") && !db.isOffline(entry));
+            assertPass("The native fallback button switches to the Android player", ui(() -> {
+                TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android player");
+                return fallback != null && fallback.performClick();
+            }));
+            await("the native Android fallback also plays verified torrent pieces before the offline copy is complete", 45000,
+                    () -> ui(() -> engine.entry() != null && entry.id.equals(engine.entry().id) && engine.ready()
+                            && engine.videoWidth() == 640 && engine.renderedVideo() && engine.playing()
+                            && engine.position() > 500 && !db.isOffline(entry)));
             await("Verified torrent file is committed to Offline", 45000,
                     () -> db.isOffline(entry) && db.get(entry.id).transfer == -1);
             try (InputStream original = getContext().getAssets().open("fixtures/dawn.mp4");
@@ -1514,13 +1530,22 @@ public final class BlackBoxSmoke extends Instrumentation {
             }
             Activity playable = screen;
             ui(() -> { playable.finish(); engine.close(); return null; });
+            screen = null;
+            cachedScreen = launch(PlayerActivity.class, entry.id);
+            Activity offlineMovieScreen = cachedScreen;
+            WebView offlineMovie = ui(() -> findWeb(offlineMovieScreen.getWindow().getDecorView()));
+            await("the browser reopens the completed movie from its private offline copy", 20000,
+                    () -> jsTrue(offlineMovie, "(()=>{const v=document.querySelector('#movie');return !!v && v.videoWidth===640"
+                            + " && v.readyState>=2 && !v.paused && v.currentTime>0.1})()") && db.isOffline(entry));
+            ui(() -> { offlineMovieScreen.finish(); engine.close(); return null; });
+            cachedScreen = null;
             assertPass("The original v90 Library can inspect the transferred file", jsTrue(web,
                     "(document.querySelector('[data-nav=library]').click(),true)"));
             await("v90 Library shows the exact finished offline copy", 10000, () -> jsTrue(web,
                     "!document.querySelector('#viewLibrary').hidden && document.querySelector('#libraryList').textContent.includes('Offline copy')"));
         } finally {
-            Activity player = screen;
-            ui(() -> { if (player != null) player.finish(); engine.close(); desktop.finish(); return null; });
+            Activity player = screen, cached = cachedScreen;
+            ui(() -> { if (cached != null) cached.finish(); if (player != null) player.finish(); engine.close(); desktop.finish(); return null; });
             Downloads.deleteCopy(app, entry);
             db.getWritableDatabase().delete("media", "id=?", new String[] {entry.id});
             TorrentJobs.descriptor(app, TorrentMeta.hex(resolved.hash)).delete();
