@@ -188,7 +188,8 @@ public final class HostChecks {
             }, "blackbox-bep9-fixture");
             peer.start();
             String magnet = "magnet:?xt=urn:btih:" + TorrentMeta.hex(hash) + "&x.pe=127.0.0.1%3A" + listener.getLocalPort();
-            TorrentMeta resolved = new TorrentNetwork(() -> false, phases::add).resolve(TorrentMeta.magnet(magnet));
+            TorrentMeta resolved = new TorrentNetwork(() -> false, Collections.emptyList(), phases::add)
+                    .resolve(TorrentMeta.magnet(magnet));
             peer.join(5000);
             if (peer.isAlive()) throw new AssertionError("BEP 9 peer fixture did not finish.");
             if (peerFailure.get() != null) throw new AssertionError("BEP 9 peer fixture failed.", peerFailure.get());

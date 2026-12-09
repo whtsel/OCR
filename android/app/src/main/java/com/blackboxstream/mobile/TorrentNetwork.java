@@ -393,7 +393,7 @@ final class TorrentNetwork {
                 extension(remoteId, Bencode.encode(request)); out.flush();
                 for (;;) {
                     byte[] reply = next(until);
-                    if (reply.length < 3 || reply[0] != 20 || reply[1] != 1) continue;
+                    if (reply.length < 3 || reply[0] != 20 || (reply[1] & 255) != remoteId) continue;
                     Bencode.Node payload = Bencode.prefix(reply, 2);
                     if (TorrentMeta.num(payload, "piece", -1) != piece) continue;
                     if (TorrentMeta.num(payload, "msg_type", 0) != 1 || reply.length - payload.end != expected) {
