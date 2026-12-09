@@ -86,9 +86,7 @@ def full_save(apk, directory):
     with v90.page() as js:
         v90.open_music(js)
         v90.wait(js, 'JSON.parse(OfflineMusic.library()).connected===false', 'Cold playback is not offline')
-        play = '#om-saved [aria-label="Play Espresso"]'
-        v90.wait(js, f'!!document.querySelector({json.dumps(play)})', 'Private publication did not survive restart')
-        v90.click(js, play)
+        v90.play_collection_track(js, dict(key=key, title='Espresso', album="Short n' Sweet"))
         duration = v90.wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.player());return p.key==='{key}'&&p.playing&&p.position>700&&p.duration}})()",
                             'Cold playback did not advance')
         if abs(duration - SECONDS * 1000) > 6000:

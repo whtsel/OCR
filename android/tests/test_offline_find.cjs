@@ -109,6 +109,21 @@ test('Instant, submitted, and genre Find use the strict connection-aware source 
     'the offline-mode UI must state that only saved songs are searchable');
 });
 
+test('Collection keeps album playlists without a separate saved-song list and provides a default album', () => {
+  assert.match(offlinePanels, /<h2>Album playlists<\/h2>/,
+    'the Collection should retain the album-playlist feature');
+  assert.doesNotMatch(offlinePanels, /id="om-saved"|<h2>Saved songs<\/h2>/,
+    'Collection should not show an individual saved-song section');
+  assert.match(offlineMusicSource, /title:'My Album'[\s\S]*?Save songs to start your album/,
+    'a default album playlist should appear when the user has not created an album');
+  assert.match(offlineMusicSource, /const defaultTracks = ungrouped\.length \? ungrouped : !playlists\.length \? songs : \[\]/,
+    'the default album should hold unassigned saved tracks or all saved tracks when no user playlist exists');
+  assert.match(offlineMusicSource, /if \(defaultTracks\.length \|\| !cards\.length \|\| !playlists\.length\)/,
+    'an empty Collection should still show the default album playlist');
+  assert.doesNotMatch(offlinePanels, /id="om-albums"|id="om-releases"/,
+    'album rows should live in the one album-playlist section, not a separate section');
+});
+
 test('Collection and Downloads share editable playlists with distinct saved-track cover art', () => {
   assert.match(offlineMusicSource, /function playlistCard\(list\)/,
     'playlist controls and artwork should be shared between Collection and Downloads');
@@ -132,6 +147,19 @@ test('Collection and Downloads share editable playlists with distinct saved-trac
   assert.match(update, /playlists = updated/);
   assert.doesNotMatch(update, /entries\.(?:remove|clear|put|putAll)|file\([^)]*\)\.delete/,
     'playlist membership edits must never remove saved records or audio files');
+});
+
+test('The persistent mini-player can stop playback while Settings stays scrollable and cancellable', () => {
+  assert.match(offlinePanels, /id="om-mini-stop"[^>]*aria-label="Stop playback"/,
+    'the mini-player should expose a Stop action outside the Music screens');
+  assert.match(offlineMusicSource, /id\('om-stop'\)\.onclick = id\('om-mini-stop'\)\.onclick = stopPlayback/,
+    'mini-player Stop and Now Playing Stop should use the same native stop action');
+  assert.match(offlineMusicSource, /id\('closeSettings'\).*aria-label', 'Close settings'/,
+    'the settings dismiss control should remain accessible');
+  assert.match(offlineStyles, /#settingsWrap \.modal\s*\{[^}]*100dvh[^}]*om-chrome-clearance/,
+    'the settings scroller should reserve room for the fixed mini-player and tabs');
+  assert.match(offlineStyles, /#settingsWrap \.modal-head\s*\{[^}]*position:\s*sticky/,
+    'the settings close control should remain visible while its content scrolls');
 });
 
 test('Saved playback continues after transient, duck, and permanent focus interruptions without focus-status messaging', () => {

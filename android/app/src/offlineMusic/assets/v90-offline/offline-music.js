@@ -538,16 +538,16 @@
     return result;
   }
   function renderCollection() {
-    const songs = saved(), releases = new Map();
-    id('om-collection-count').textContent = songs.length ? `${count(songs.length)} available offline` : 'Queue what you want. Play what’s saved.';
+    const songs = saved(), releases = new Map(), ungrouped = [];
+    const playlists = Array.isArray(data.playlists) ? data.playlists : [];
+    const cards = playlists.map(playlistCard);
+    id('om-collection-count').textContent = songs.length ? `${count(songs.length)} available offline` : 'Your album playlist is ready for saved music.';
     id('om-new-playlist').disabled = !songs.length;
-    id('om-saved-count').textContent = songs.length || '';
-    const rotation = button('▶', () => playList(songs), 'om-round om-primary', 'Play saved rotation'); rotation.disabled = !songs.length;
-    const rotationCard = card({title:'Saved rotation'}, songs.length ? `${count(songs.length)} saved` : 'No saved tracks yet', [rotation], true);
-    id('om-playlists').replaceChildren(rotationCard, ...(data.playlists || []).map(playlistCard));
-    for (const track of songs) if (track.album) batchOf(releases, track.albumId || JSON.stringify([track.albumArtist, track.album])).push(track);
-    id('om-albums').hidden = releases.size === 0;
-    id('om-releases').replaceChildren(...[...releases.values()].slice(0, visibleLimit).map(group => {
+    for (const track of songs) {
+      if (track.album) batchOf(releases, track.albumId || JSON.stringify([track.albumArtist, track.album])).push(track);
+      else ungrouped.push(track);
+    }
+    for (const group of [...releases.values()].slice(0, visibleLimit)) {
       const sorted = group.sort((a,b) => a.disc - b.disc || a.number - b.number);
       const track = sorted[0], knownTotal = track.total >= sorted.length ? `${sorted.length} of ${track.total} saved` : `${sorted.length} saved`;
       const controls = [button('Play saved', () => playList(sorted), 'om-link', `Play saved from ${track.album}`)];
@@ -555,16 +555,20 @@
       if (album && albumStatus(album).missing) controls.push(button('Queue missing', () => downloadMusicAlbumV63(album), 'om-link', `Queue missing: ${track.album}`));
       const release = card({...track, title:track.album}, `${track.albumArtist} · ${knownTotal}`, controls, true);
       release.classList.add('om-release');
-      return release;
-    }));
-    id('om-saved').replaceChildren(...(songs.length ? songs.slice(0, visibleLimit).map(track => card(track,
-      track.artist, [button('▶', () => play('play', track.key), 'om-round', `Play ${track.title}`), button('✕', () => {
-        confirmRemoval(`Remove “${track.title}”?`, 'This removes the downloaded file from this device.', () => {
-          if (player.key === track.key) play('stop');
-          command('delete', track.key);
-        });
-      }, 'om-round', `Remove saved ${track.title}`)])) : [empty('Nothing saved yet', 'Find a song, then queue it in Downloads.', true)]));
-    if (songs.length > visibleLimit) id('om-saved').append(button('Show more', () => { visibleLimit += libraryPageSize; renderCollection(); }, 'om-link om-more'));
+      cards.push(release);
+    }
+    const defaultTracks = ungrouped.length ? ungrouped : !playlists.length ? songs : [];
+    if (defaultTracks.length || !cards.length || !playlists.length) {
+      const playAlbum = button('▶', () => playList(defaultTracks), 'om-round om-primary', 'Play My Album');
+      playAlbum.disabled = !defaultTracks.length;
+      const controls = [playAlbum];
+      if (!defaultTracks.length) controls.push(button('Find songs', () => show('find')));
+      const defaultAlbum = card({title:'My Album'}, defaultTracks.length
+        ? `${count(defaultTracks.length)} saved` : 'Save songs to start your album.', controls, true, defaultTracks);
+      defaultAlbum.dataset.omDefaultAlbum = 'true';
+      cards.push(defaultAlbum);
+    }
+    id('om-playlists').replaceChildren(...cards);
   }
 
   const jobStatus = {working:'Preparing recording…', offline:'Waiting for internet',
@@ -805,7 +809,9 @@
   id('om-now').onclick = () => id('om-player').showModal(); id('om-player-close').onclick = () => id('om-player').close();
   id('om-mini-toggle').onclick = id('om-play-toggle').onclick = () => play('toggle');
   id('om-previous').onclick = () => play('previous'); id('om-next').onclick = () => play('next');
-  id('om-stop').onclick = () => { play('stop'); id('om-player').close(); };
+  function stopPlayback() { play('stop'); id('om-player').close(); }
+  id('om-stop').onclick = id('om-mini-stop').onclick = stopPlayback;
+  id('closeSettings')?.setAttribute('aria-label', 'Close settings');
   id('om-seek').oninput = () => { dragging = true; renderPlayer(); };
   id('om-seek').onchange = event => { dragging = false; seekUntil = Date.now() + 600; play('seek', event.target.value); };
   id('om-seek').onpointercancel = () => { dragging = false; };

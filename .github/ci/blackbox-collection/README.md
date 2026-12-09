@@ -31,7 +31,7 @@ from separate builds are not an upgrade path.
    Wait for each to say **Saved on this device**. Report any **Needs attention** message as
    written; a provider refusal isn't a download or a substitute.
 3. Turn on airplane mode and make sure Wi-Fi is off. Force-stop **BlackBox Music** in Android
-   Settings, then open it again. The two tracks should still be under **Collection → Saved songs**.
+   Settings, then open it again. The two tracks should still be grouped in **Collection → Album playlists**.
 4. Play each track and tap the mini-player to seek beyond halfway. Confirm the clock advances
    and the real track is audible on each.
 

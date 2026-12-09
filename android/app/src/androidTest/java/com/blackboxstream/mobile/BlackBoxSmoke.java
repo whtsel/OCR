@@ -256,9 +256,10 @@ public final class BlackBoxSmoke extends Instrumentation {
             await("Offline Music helper and YouTube Music parser prewarm in the background before the first Find query",
                     45000, api::musicSearchReady);
             js(web, "document.querySelector('#navMusic').click()");
-            await("Offline Collection shows the already-saved playlist smoke tracks", 10000, () -> jsTrue(web,
+            await("Offline Collection shows the default album playlist for saved music", 10000, () -> jsTrue(web,
                     "state.view==='music' && !document.querySelector('#offline-collection').hidden"
-                            + " && document.querySelector('#om-saved').querySelectorAll('.om-row').length>=2"
+                            + " && document.querySelector('#om-playlists [data-om-default-album] h3')?.textContent==='My Album'"
+                            + " && !document.querySelector('#om-saved')"
                             + " && !document.querySelector('#om-new-playlist').disabled"));
 
             tapWeb(web, "#om-new-playlist");

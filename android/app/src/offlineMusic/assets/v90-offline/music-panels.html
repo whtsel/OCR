@@ -3,16 +3,8 @@
   <div class="om-mark"><img src="/offline-music/icon.svg" alt="" width="27" height="27"> BLACKBOX <span>MUSIC</span></div>
   <header class="om-heading"><h1 id="om-collection-title">Your music<span>.</span></h1><p id="om-collection-count">Queue what you want. Play what’s saved.</p></header>
   <section class="om-group">
-    <div class="om-section-head"><h2>Playlists</h2><button type="button" class="om-link" id="om-new-playlist" disabled>New playlist</button></div>
+    <div class="om-section-head"><h2>Album playlists</h2><button type="button" class="om-link" id="om-new-playlist" disabled>New playlist</button></div>
     <div id="om-playlists" class="om-cards"></div>
-  </section>
-  <section id="om-albums" class="om-group" hidden>
-    <div class="om-section-head"><h2>Albums &amp; singles</h2></div>
-    <div id="om-releases" class="om-cards"></div>
-  </section>
-  <section class="om-group">
-    <div class="om-section-head"><h2>Saved songs</h2><span id="om-saved-count"></span></div>
-    <div id="om-saved" class="om-list"></div>
   </section>
 </section>
 <section id="offline-downloads" class="om-page" aria-labelledby="om-download-title" hidden>
@@ -35,6 +27,7 @@
   <section class="om-mini" id="om-mini" aria-label="Playback" hidden>
     <button type="button" class="om-mini-copy" id="om-now" aria-label="Open now playing" aria-describedby="om-mini-title om-mini-state"><img id="om-mini-art" alt="" width="38" height="38"><span><strong id="om-mini-title"></strong><small id="om-mini-state"></small></span></button>
     <button type="button" class="om-round" id="om-mini-toggle" aria-label="Play">▶</button>
+    <button type="button" class="om-round" id="om-mini-stop" aria-label="Stop playback" title="Stop playback">■</button>
   </section>
   <nav class="om-tabs" id="om-tabs" aria-label="Music sections" hidden>
     <button type="button" id="om-tab-collection" data-om-page="collection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 8h18v12H3zM5 4h14M8 12h8"/></svg>Collection</button>

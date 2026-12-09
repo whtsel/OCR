@@ -82,6 +82,27 @@
 .om-more { text-align:center; padding:0 12px; }
 .om-chrome { position:fixed; z-index:975; bottom:0; left:0; right:0; pointer-events:none; }
 .om-tabs, .om-mini { pointer-events:auto; width:min(100%, 710px); margin:auto; }
+/* Keep Settings scrollable above the persistent player/tabs, with its close control pinned. */
+.bbx-offline-shell #settingsWrap {
+  --om-chrome-clearance: calc(128px + env(safe-area-inset-bottom, 0px));
+  padding: max(12px, env(safe-area-inset-top, 0px)) 12px var(--om-chrome-clearance);
+  overscroll-behavior: contain;
+}
+.bbx-offline-shell #settingsWrap .modal {
+  max-height: calc(100vh - 150px);
+  max-height: min(740px, calc(100dvh - max(12px, env(safe-area-inset-top, 0px)) - var(--om-chrome-clearance)));
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.bbx-offline-shell #settingsWrap .modal-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 8px 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: #101825;
+}
 .om-tabs { display:grid; grid-template-columns:repeat(3, 1fr); padding:3px 5px max(3px,env(safe-area-inset-bottom)); background:#201e25; border:1px solid var(--om-rule); }
 .om-tabs button { position:relative; border:0; background:none; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:2px; color:var(--om-muted); min-height:52px; font-size:11px; font-weight:700; }
 .om-tabs button[aria-current] { color:var(--om-gold); }

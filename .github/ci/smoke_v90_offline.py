@@ -99,6 +99,23 @@ def click(js, selector):
         raise RuntimeError('Unavailable control ' + selector)
 
 
+def play_collection_track(js, track):
+    key = json.dumps(track.get('key', ''))
+    album = json.dumps(track.get('album', ''))
+    action = ("(()=>{const key=" + key + ",album=" + album + ";let row=null;"
+              "if(album)row=[...document.querySelectorAll('#om-playlists [data-om-album-playlist]')]"
+              ".find(item=>item.dataset.omAlbumPlaylist===album);"
+              "if(!row)row=document.querySelector('#om-playlists [data-om-default-album]');"
+              "if(!row&&key){const list=JSON.parse(OfflineMusic.library()).playlists.find(item=>item.keys.includes(key));"
+              "if(list)row=[...document.querySelectorAll('#om-playlists [data-om-playlist-id]')]"
+              ".find(item=>item.dataset.omPlaylistId===list.id)}"
+              "const button=row?.querySelector('button[aria-label^=\"Play saved from \"],"
+              "button[aria-label=\"Play My Album\"],button.om-round');"
+              "if(!button||button.disabled)return false;button.click();return true})()")
+    if not js(action):
+        raise RuntimeError('No playable album playlist for ' + str(track.get('title', 'saved track')))
+
+
 def query(js, text, submit=True):
     js(f"document.getElementById('musicQuery').value={json.dumps(text)};"
        "document.getElementById('musicQuery').dispatchEvent(new Event('input',{bubbles:true}));")
@@ -388,8 +405,8 @@ def check_find(js, tone, package=PKG):
     wait(js, f"JSON.parse(OfflineMusic.library()).tracks.find(t=>t.key==={json.dumps(saved['key'])})?.state==='saved'",
          'The offline search fixture did not appear in the saved library')
     click(js, '#om-tab-collection')
-    wait(js, "document.querySelector('#om-saved').textContent.includes('Offline Find Fixture')",
-         'The offline Find fixture did not reach the Collection view')
+    wait(js, "document.querySelector('#om-playlists').textContent.includes('Offline Search Test')",
+         'The offline Find fixture album did not reach the Collection view')
     click(js, '#om-tab-find')
 
     query(js, 'Offline Find Fixture')
@@ -424,7 +441,7 @@ def check_find(js, tone, package=PKG):
 
 def check_cold_seek(js, track, seconds):
     title, key = track['title'], track['key']
-    click(js, f'#om-saved [aria-label="Play {title}"]')
+    play_collection_track(js, track)
     wait(js, "!document.querySelector('#om-mini').hidden", 'No mini-player')
     click(js, '#om-now')
     duration = int(wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.player());return p.key==='{key}'"
@@ -1264,12 +1281,7 @@ def live_search_trial(apk, package=SIDE_PKG):
                            accept=lambda value: isinstance(value, dict) and value.get('state') == 'saved')
             if (restored['source'], restored['ref']) != (hit['source'], hit['ref']):
                 raise RuntimeError('The restored offline recording lost its exact YouTube Music identity')
-            play_label = json.dumps(f"Play {hit['title']}")
-            play_action = ("(()=>{const button=[...document.querySelectorAll('#om-saved button')]"
-                           ".find(item=>item.getAttribute('aria-label')===" + play_label + ");"
-                           "if(!button||button.disabled)return false;button.click();return true})()")
-            if not js(play_action):
-                raise RuntimeError('The downloaded result was not available in the offline Collection')
+            play_collection_track(js, completed)
             player_check = ("(()=>{const p=JSON.parse(OfflineMusic.player());return p.key==="
                             + json.dumps(queued_key) + " && p.playing && p.position>700})()")
             wait(js, player_check, 'The downloaded YouTube Music result did not play after restart in airplane mode', 30)
@@ -1340,9 +1352,8 @@ def live_trial(apk):
     with page() as js:
         open_music(js)
         wait(js, 'JSON.parse(OfflineMusic.library()).connected===false', 'Live playback check is not offline')
-        play = f'#om-saved [aria-label="Play {title}"]'
-        wait(js, f'!!document.querySelector({json.dumps(play)})', 'Live recording did not survive restart')
-        click(js, play)
+        wait(js, "!!document.querySelector('#om-playlists')", 'Live recording did not survive restart')
+        play_collection_track(js, row)
         wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.player());return p.key==='{row['key']}' && p.playing && p.position>700}})()",
              'The live recording did not play offline')
         print('::notice::PASS real catalogue lookup, verified save, and cold offline playback of Goodness of God (Live)')
