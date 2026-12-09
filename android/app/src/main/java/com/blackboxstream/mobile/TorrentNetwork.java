@@ -44,6 +44,7 @@ final class TorrentNetwork {
     private static final int BLOCK = 16 * 1024;
     private static final int TRACKER_LIMIT = 256 * 1024;
     private static final int MAX_PEERS = 60;
+    private static final int LOCAL_METADATA_ID = 1;
     private static final int IO_MS = 3500;
     private static final int TRACKER_IO_MS = IO_MS;
     private static final int PORT = 49317; // Download-only: no inbound peer port is opened.
@@ -373,7 +374,7 @@ final class TorrentNetwork {
 
         byte[] metadata(long until) throws IOException {
             if (!extended) throw new IOException("Peer does not support magnet metadata");
-            Map<String,Object> hello = Collections.singletonMap("m", Collections.singletonMap("ut_metadata", 1));
+            Map<String,Object> hello = Collections.singletonMap("m", Collections.singletonMap("ut_metadata", LOCAL_METADATA_ID));
             extension(0, Bencode.encode(hello)); out.flush();
             int remoteId = 0, length = 0;
             while (remoteId == 0) {
@@ -393,7 +394,8 @@ final class TorrentNetwork {
                 extension(remoteId, Bencode.encode(request)); out.flush();
                 for (;;) {
                     byte[] reply = next(until);
-                    if (reply.length < 3 || reply[0] != 20 || (reply[1] & 255) != remoteId) continue;
+                    // Requests use the peer's advertised ID; responses use our advertised ID.
+                    if (reply.length < 3 || reply[0] != 20 || (reply[1] & 255) != LOCAL_METADATA_ID) continue;
                     Bencode.Node payload = Bencode.prefix(reply, 2);
                     if (TorrentMeta.num(payload, "piece", -1) != piece) continue;
                     if (TorrentMeta.num(payload, "msg_type", 0) != 1 || reply.length - payload.end != expected) {

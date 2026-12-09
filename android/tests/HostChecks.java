@@ -165,8 +165,11 @@ public final class HostChecks {
 
                     int helloLength = in.readInt();
                     byte[] clientHello = new byte[helloLength]; in.readFully(clientHello);
-                    if (clientHello.length < 2 || clientHello[0] != 20 || clientHello[1] != 0)
+                    if (clientHello.length < 3 || clientHello[0] != 20 || clientHello[1] != 0)
                         throw new IOException("Missing extension handshake.");
+                    Bencode.Node clientExtensions = Bencode.prefix(clientHello, 2).get("m");
+                    int localMetadataId = (int) TorrentMeta.num(clientExtensions, "ut_metadata", -1);
+                    if (localMetadataId != 1) throw new IOException("Unexpected local metadata extension ID.");
                     Map<String,Object> mapping = new HashMap<>(); mapping.put("ut_metadata", 3);
                     Map<String,Object> hello = new HashMap<>(); hello.put("m", mapping); hello.put("metadata_size", exactInfo.length);
                     byte[] encodedHello = Bencode.encode(hello);
@@ -183,7 +186,7 @@ public final class HostChecks {
                     Map<String,Object> header = new HashMap<>(); header.put("msg_type", 1); header.put("piece", piece);
                     byte[] encodedHeader = Bencode.encode(header);
                     out.writeInt(encodedHeader.length + 2 + exactInfo.length);
-                    out.writeByte(20); out.writeByte(3); out.write(encodedHeader); out.write(exactInfo); out.flush();
+                    out.writeByte(20); out.writeByte(localMetadataId); out.write(encodedHeader); out.write(exactInfo); out.flush();
                 } catch (Throwable failed) { peerFailure.set(failed); }
             }, "blackbox-bep9-fixture");
             peer.start();
