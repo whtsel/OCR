@@ -191,8 +191,15 @@
       const cover = element('span', `music-instant-art-v76 ${kind === 'artist' ? 'is-letter-v76' : ''}`,
         kind === 'artist' ? label.slice(0,1).toUpperCase() : '');
       if (kind !== 'artist') {
-        const src = artwork(item.artwork || item.thumbnail || '');
-        if (src) { const img = element('img'); img.src = src; img.alt = ''; img.loading = 'lazy'; cover.append(img); }
+        const matcher = window.bbxAndroidMusicSearch;
+        const src = matcher?.artworkFor?.(item) || artwork(item.artwork || item.thumbnail || '');
+        if (src) {
+          const img = element('img'); img.src = src; img.alt = ''; img.loading = 'lazy';
+          img.onerror = () => { img.remove(); cover.classList.add('is-empty-v76'); cover.textContent = label.slice(0,1).toUpperCase() || '♫'; };
+          cover.append(img);
+        } else {
+          cover.classList.add('is-empty-v76'); cover.textContent = label.slice(0,1).toUpperCase() || '♫';
+        }
       }
       const copy = element('span', 'music-instant-copy-v76');
       const seconds = Math.round(Number(item.duration));

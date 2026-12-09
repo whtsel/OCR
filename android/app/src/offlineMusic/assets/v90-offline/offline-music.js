@@ -212,7 +212,7 @@
         const note = node('div', 'music-provider-note-v63');
         note.dataset.offlineFindSource = 'youtube_music';
         note.append(node('strong', '', 'Live YouTube Music results'),
-          node('span', '', 'Search results come from YouTube Music. Download a song to keep it offline.'));
+          node('span', '', 'Download a song to keep it offline. Track-level genres appear only when the source provides one.'));
         grid.prepend(note);
       }
     } else if (status.source === 'downloads') {
@@ -235,7 +235,7 @@
     const result = await searchMusicFind(query, 24), rows = result.songs.slice(0,24);
     const grid = id('musicTorrGrid');
     if (grid) grid.className = 'music-results-v47';
-    if (rows.length) renderMusicSearchResults(rows, 'audio', inferSearchGenre(query, rows));
+    if (rows.length) renderMusicSearchResults(rows, 'audio', '');
     else grid?.replaceChildren(node('p', 'sub', result.source === 'downloads'
       ? 'No downloaded songs match. Connect to search YouTube Music.'
       : 'No YouTube Music matches. Try another song or artist.'));
@@ -306,10 +306,17 @@
         line.textContent = `${credits} · ${item.album} · ${musicDuration(item.duration)}`;
     });
   })(renderMusicTrackRowsV63);
-  renderMusicSearchResults = ((original) => (tracks, ...args) => {
-    original(tracks, ...args);
+  renderMusicSearchResults = ((original) => (tracks, type) => {
+    const matcher = window.bbxAndroidMusicSearch;
+    const rows = (Array.isArray(tracks) ? tracks : []).map(track => ({...track,
+      thumbnail:matcher?.artworkFor?.(track) || track.thumbnail || track.artwork || '',
+      genre:typeof track.genre === 'string' ? track.genre.trim() : '',
+    }));
+    original(rows, type, '');
+    matcher?.decorateSearchResultCards?.(rows, id('musicTorrGrid'));
     [...(id('musicTorrGrid')?.querySelectorAll('.music-result-v47') || [])].forEach((card, index) => {
-      const track = tracks[index], line = card.querySelector('.music-result-artist-v47');
+      const track = rows[index], line = card.querySelector('.music-result-artist-v47');
+      decorate(card, recording(track));
       if (line && track?.album) line.textContent = `${track.artist || track.channel} · ${track.album}`;
     });
   })(renderMusicSearchResults);
@@ -460,10 +467,8 @@
       if (!current()) return result.songs;
       const grid = id('musicTorrGrid');
       if (result.source === 'youtube_music' || result.source === 'downloads') {
-        const genre = inferSearchGenre(query, result.songs);
-        const rows = result.songs.map(item => ({...item, genre:inferMusicGenre(item, '') || genre}));
         if (grid) grid.className = 'music-results-v47';
-        renderMusicSearchResults(rows, 'audio', genre);
+        renderMusicSearchResults(result.songs, 'audio', '');
       } else {
         const catalogue = musicAlbumCatalogV63 || await loadMusicAlbumCatalogV63();
         if (!current()) return result.songs;
@@ -538,41 +543,53 @@
     result.dataset.omTrackKeys = JSON.stringify(rows.map(track => track.key));
     return result;
   }
-  function renderCollection() {
-    const songs = saved(), releases = new Map(), ungrouped = [];
-    const playlists = Array.isArray(data.playlists) ? data.playlists : [];
-    const cards = playlists.map(playlistCard);
-    id('om-collection-count').textContent = songs.length ? `${count(songs.length)} available offline` : 'Your album playlist is ready for saved music.';
-    id('om-new-playlist').disabled = !songs.length;
-    for (const track of songs) {
-      if (track.album) batchOf(releases, track.albumId || JSON.stringify([track.albumArtist, track.album])).push(track);
-      else ungrouped.push(track);
+  function shuffled(tracks) {
+    const rows = tracks.filter(isSaved).slice();
+    for (let index = rows.length - 1; index > 0; index--) {
+      const swap = Math.floor(Math.random() * (index + 1));
+      [rows[index], rows[swap]] = [rows[swap], rows[index]];
     }
+    return rows;
+  }
+  function renderCollection() {
+    const songs = saved(), releases = new Map(), singles = [];
+    const shuffle = id('om-collection-shuffle');
+    shuffle.disabled = !songs.length;
+    shuffle.dataset.omTrackKeys = JSON.stringify(songs.map(track => track.key));
+    shuffle.onclick = () => playList(shuffled(saved()));
+    id('om-collection-count').textContent = songs.length
+      ? `${count(songs.length)} available offline` : 'Save songs to see your albums and singles here.';
+    for (const track of songs) {
+      const single = !track.album || track.total === 1 || norm(track.album) === norm(track.title);
+      if (single) singles.push(track);
+      else batchOf(releases, track.albumId || JSON.stringify([track.albumArtist, track.album])).push(track);
+    }
+    const cards = [];
     for (const group of [...releases.values()].slice(0, visibleLimit)) {
       const sorted = group.sort((a,b) => a.disc - b.disc || a.number - b.number);
       const track = sorted[0], knownTotal = track.total >= sorted.length ? `${sorted.length} of ${track.total} saved` : `${sorted.length} saved`;
-      const controls = [button('Play saved', () => playList(sorted), 'om-link', `Play saved from ${track.album}`)];
-      const album = musicAlbumCatalogV63?.byId.get(track.albumId);
-      if (album && albumStatus(album).missing) controls.push(button('Queue missing', () => downloadMusicAlbumV63(album), 'om-link', `Queue missing: ${track.album}`));
-      const release = card({...track, title:track.album}, `${track.albumArtist} · ${knownTotal}`, controls, true);
+      const play = button('Play saved', () => playList(sorted), 'om-link', `Play saved from ${track.album}`);
+      play.dataset.omReleasePlay = 'album';
+      const release = card({...track, title:track.album}, `${track.albumArtist} · ${knownTotal}`, [play], true, sorted);
       release.classList.add('om-release');
-      release.dataset.omAlbumPlaylist = track.album;
+      release.dataset.omReleaseAlbum = track.album;
       release.dataset.omTrackKeys = JSON.stringify(sorted.map(row => row.key));
       cards.push(release);
     }
-    const defaultTracks = ungrouped.length ? ungrouped : !playlists.length ? songs : [];
-    if (defaultTracks.length || !cards.length || !playlists.length) {
-      const playAlbum = button('▶', () => playList(defaultTracks), 'om-round om-primary', 'Play My Album');
-      playAlbum.disabled = !defaultTracks.length;
-      const controls = [playAlbum];
-      if (!defaultTracks.length) controls.push(button('Find songs', () => show('find')));
-      const defaultAlbum = card({title:'My Album'}, defaultTracks.length
-        ? `${count(defaultTracks.length)} saved` : 'Save songs to start your album.', controls, true, defaultTracks);
-      defaultAlbum.dataset.omDefaultAlbum = 'true';
-      defaultAlbum.dataset.omTrackKeys = JSON.stringify(defaultTracks.map(track => track.key));
-      cards.push(defaultAlbum);
+    for (const track of singles.slice(0, visibleLimit)) {
+      const play = button('Play saved', () => playList([track]), 'om-link', `Play saved single ${track.title}`);
+      play.dataset.omReleasePlay = 'single';
+      const single = card(track, `Single · ${track.artist}`, [play], true, [track]);
+      single.classList.add('om-release', 'om-single');
+      single.dataset.omReleaseSingle = track.key;
+      single.dataset.omTrackKeys = JSON.stringify([track.key]);
+      cards.push(single);
     }
-    id('om-playlists').replaceChildren(...cards);
+    const more = id('om-releases-more');
+    more.hidden = releases.size + singles.length <= visibleLimit;
+    more.onclick = () => { visibleLimit += libraryPageSize; renderCollection(); };
+    id('om-releases').replaceChildren(...(cards.length ? cards
+      : [empty('No saved music yet', 'Download songs from Find to see albums and singles here.', true)]));
   }
 
   const jobStatus = {working:'Preparing recording…', offline:'Waiting for internet',
@@ -819,7 +836,7 @@
   id('om-seek').oninput = () => { dragging = true; renderPlayer(); };
   id('om-seek').onchange = event => { dragging = false; seekUntil = Date.now() + 600; play('seek', event.target.value); };
   id('om-seek').onpointercancel = () => { dragging = false; };
-  id('om-new-playlist').onclick = id('om-download-new-playlist').onclick = () => openPlaylistEditor();
+  id('om-download-new-playlist').onclick = () => openPlaylistEditor();
   id('om-playlist-close').onclick = () => { editingPlaylistId = ''; id('om-playlist-dialog').close(); };
   id('om-playlist-save').onclick = () => {
     const name = id('om-playlist-name').value.trim();

@@ -40,12 +40,16 @@ and an up-to-date System WebView are required. The original v90 expiry still app
 - **Music → Find** keeps the original v90 discovery UI and browsable shelves/albums. While connected,
   instant, submitted, and genre searches use YouTube Music (Songs first, then its broader search if
   there are no usable song rows); a provider error or empty result is shown directly rather than
-  replaced with bundled-catalogue matches. Artist searches return source-backed songs. When offline,
-  Find searches and plays only tracks already saved on this device; queued, failed, and bundled-catalogue
-  items are not offline search results. A connected provider result can be downloaded directly with
-  its selected source ID, including when album or duration metadata is missing, and saved for offline
-  playback. Download buttons explicitly add songs, selected groups, or browsed albums. A partial local
-  album offers **Play saved** and **Queue missing**. The catalogue holds metadata, not bundled audio.
+  replaced with bundled-catalogue matches. Artist searches return source-backed songs. Search artwork
+  uses the provider's trusted thumbnail, then a YouTube thumbnail for that exact source ID, with a
+  title-and-artist fallback if both images fail. YouTube Music search rows do not include reliable
+  per-recording genre metadata, so Find shows a genre only when that individual row supplies one; it
+  never copies a query-wide or artist guess onto every song. When offline, Find searches and plays
+  only tracks already saved on this device; queued, failed, and bundled-catalogue items are not offline
+  search results. A connected provider result can be downloaded directly with its selected source ID,
+  including when album or duration metadata is missing, and saved for offline playback. Download
+  buttons explicitly add songs, selected groups, or browsed albums. A partial local album offers
+  **Play saved** and **Queue missing**. The catalogue holds metadata, not bundled audio.
 - **Downloads** allows five jobs to start together, including five songs that all need a lookup.
   A song occupies one slot from lookup through publication, so a sixth waits for a slot to free up.
   Offline artist/title resolution has up to 80 seconds after helper launch to select a source, then
@@ -71,12 +75,15 @@ and an up-to-date System WebView are required. The original v90 expiry still app
   They stay in Downloads while waiting and do not block the other queue slots. Pause and lack of
   internet defer new attempts. After the last failure, manual **Retry** remains available. Sign-in,
   refusal, and rate-limit responses do not auto-retry; the existing provider cooldown still applies.
-- **Collection** plays its saved, app-private files without the helper or a connection. Starting
-  a saved song or playlist creates an Android media playback session. It continues when you open
-  another app, including the next saved track in a playlist. Use Android's media controls to
-  pause or resume, or Stop in Now Playing to end the session. Playback pauses if another app
-  takes audio focus or headphones disconnect. Force-stopping the app ends playback; it does not
-  restart on its own. No additional download checks run when playback goes into the background.
+- **Collection** displays saved releases grouped as albums or singles and provides Shuffle across
+  every saved recording. User-created playlists remain in Downloads; Collection does not create a
+  separate default album or saved-song section. This is only a presentation change: saved audio and
+  recordings stay in app-private storage. Starting a saved song, album, single, or playlist creates
+  an Android media playback session. It continues when you open another app, including the next saved
+  track in a playlist. Use Android's media controls to pause or resume, or Stop in Now Playing to end
+  the session. Playback pauses if another app takes audio focus or headphones disconnect. Force-stopping
+  the app ends playback; it does not restart on its own. No additional download checks run when playback
+  goes into the background.
 - Movies, TV Series, Anime, My List, device Library/imports, and Local Share retain their Android
   workflows. The movie/TV/anime catalogue still needs your own TMDB key for online results.
 

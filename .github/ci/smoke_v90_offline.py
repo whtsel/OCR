@@ -103,17 +103,14 @@ def play_collection_track(js, track):
     key = json.dumps(track.get('key', ''))
     album = json.dumps(track.get('album', ''))
     action = ("(()=>{const key=" + key + ",album=" + album + ";"
-              "const rows=[...document.querySelectorAll('#om-playlists [data-om-track-keys]')];"
+              "const rows=[...document.querySelectorAll('#om-releases [data-om-track-keys]')];"
               "const has=item=>{try{return JSON.parse(item.dataset.omTrackKeys||'[]').includes(key)}catch{return false}};"
-              "let row=album?rows.find(item=>item.dataset.omAlbumPlaylist===album&&has(item)):null;"
-              "if(!row)row=rows.find(item=>item.dataset.omDefaultAlbum==='true'&&has(item));"
-              "if(!row&&key){const list=JSON.parse(OfflineMusic.library()).playlists.find(item=>item.keys.includes(key));"
-              "if(list)row=rows.find(item=>item.dataset.omPlaylistId===list.id&&has(item))}"
-              "const button=row?.querySelector('button[aria-label^=\"Play saved from \"],"
-              "button[aria-label=\"Play My Album\"],button.om-round');"
+              "let row=album?rows.find(item=>item.dataset.omReleaseAlbum===album&&has(item)):null;"
+              "if(!row)row=rows.find(has);"
+              "const button=row?.querySelector('[data-om-release-play]');"
               "if(!button||button.disabled)return false;button.click();return true})()")
     if not js(action):
-        raise RuntimeError('No playable album playlist for ' + str(track.get('title', 'saved track')))
+        raise RuntimeError('No playable album or single for ' + str(track.get('title', 'saved track')))
 
 
 def query(js, text, submit=True):
@@ -405,7 +402,7 @@ def check_find(js, tone, package=PKG):
     wait(js, f"JSON.parse(OfflineMusic.library()).tracks.find(t=>t.key==={json.dumps(saved['key'])})?.state==='saved'",
          'The offline search fixture did not appear in the saved library')
     click(js, '#om-tab-collection')
-    wait(js, "document.querySelector('#om-playlists').textContent.includes('Offline Search Test')",
+    wait(js, "document.querySelector('#om-releases').textContent.includes('Offline Search Test')",
          'The offline Find fixture album did not reach the Collection view')
     click(js, '#om-tab-find')
 
@@ -1049,8 +1046,8 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
         if counts != {kwaku_route: 8}:
             raise RuntimeError(f'The automatic retry did not transfer the full recording once: {counts}')
         verify_bytes(failed, tones[KWAKU])
-        click(js, '#om-tab-collection')
-        click(js, '#om-new-playlist')
+        click(js, '#om-tab-downloads')
+        click(js, '#om-download-new-playlist')
         js("document.getElementById('om-playlist-name').value='Offline fixture'; document.querySelectorAll('#om-playlist-tracks input').forEach(i=>i.checked=true)")
         click(js, '#om-playlist-save')
         if js("document.querySelector('#om-playlist-dialog').open") or not js("JSON.parse(OfflineMusic.library()).playlists.some(l=>l.name==='Offline fixture' && l.keys.length===2)"):
@@ -1062,7 +1059,19 @@ def smoke(apk, root, upgrade_from=None, side_by_side=None, download_test=None):
     with page() as js:
         open_music(js)
         wait(js, 'JSON.parse(OfflineMusic.library()).connected===false', 'The cold playback test phone is not offline')
-        wait(js, "document.querySelector('#om-collection-count').textContent==='2 songs available offline' && !!document.querySelector('[aria-label=\"Play Offline fixture\"]')", 'Offline collection or playlist did not persist')
+        wait(js, "document.querySelector('#om-collection-count').textContent==='2 songs available offline' && !!document.querySelector('#om-releases [data-om-track-keys]') && !document.querySelector('#om-collection-shuffle').disabled", 'Offline albums/singles or Shuffle did not persist')
+        click(js, '#om-tab-downloads')
+        wait(js, "document.querySelector('#om-download-playlists').textContent.includes('Offline fixture')", 'The saved user playlist did not persist in Downloads')
+        click(js, '#om-tab-collection')
+        if not js("(()=>{const saved=JSON.parse(OfflineMusic.library()).tracks.filter(t=>t.state==='saved').map(t=>t.key).sort();"
+                  "const shuffle=document.querySelector('#om-collection-shuffle');let keys=[];try{keys=JSON.parse(shuffle.dataset.omTrackKeys||'[]').sort()}catch{};"
+                  "return saved.length===2&&JSON.stringify(saved)===JSON.stringify(keys)&&!shuffle.disabled})()"):
+            raise RuntimeError('Collection Shuffle did not include every exact saved recording')
+        click(js, '#om-collection-shuffle')
+        wait(js, "(()=>{const p=JSON.parse(OfflineMusic.player()),keys=JSON.parse(document.querySelector('#om-collection-shuffle').dataset.omTrackKeys||'[]');return keys.includes(p.key)&&p.playing})()",
+             'Collection Shuffle did not play a saved recording')
+        click(js, '#om-mini-stop')
+        wait(js, "!JSON.parse(OfflineMusic.player()).key", 'Mini-player Stop did not stop shuffled playback')
         for track in pending:
             check_cold_seek(js, track, TRACKS[track['title']][1])
         click(js, '#om-now')
@@ -1352,7 +1361,7 @@ def live_trial(apk):
     with page() as js:
         open_music(js)
         wait(js, 'JSON.parse(OfflineMusic.library()).connected===false', 'Live playback check is not offline')
-        wait(js, "!!document.querySelector('#om-playlists')", 'Live recording did not survive restart')
+        wait(js, "!!document.querySelector('#om-releases')", 'Live recording did not survive restart')
         play_collection_track(js, row)
         wait(js, f"(()=>{{const p=JSON.parse(OfflineMusic.player());return p.key==='{row['key']}' && p.playing && p.position>700}})()",
              'The live recording did not play offline')

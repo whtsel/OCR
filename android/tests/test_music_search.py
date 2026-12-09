@@ -128,9 +128,28 @@ class TestMusicSearch(unittest.TestCase):
         row = song(artwork=[
             {'url':'http://i.ytimg.com/not-https.jpg', 'width':2000},
             {'url':'https://example.invalid/unknown.jpg', 'width':3000},
+            {'url':'https://user@i.ytimg.com/private.jpg', 'width':1200},
+            {'url':'https://i.ytimg.com:8443/not-default-port.jpg', 'width':1100},
             {'url':'https://lh3.googleusercontent.com/ytm-cover', 'width':800},
+            {'url':'https://yt3.ggpht.com/artist-cover', 'width':640},
         ])
         self.assertEqual(search.normalize_song(row)['artwork'], 'https://lh3.googleusercontent.com/ytm-cover')
+
+    def test_provider_id_supplies_artwork_when_search_row_has_no_thumbnail(self):
+        row = search.normalize_song(song(video_id='NOARTWORK01', artwork=[]))
+        self.assertEqual(row['artwork'], 'https://i.ytimg.com/vi/NOARTWORK01/hqdefault.jpg')
+        self.assertEqual(row['thumbnail'], row['artwork'])
+        self.assertNotIn('genre', row, 'YouTube Music search does not provide reliable per-recording genres')
+        video = search.normalize_video(song(video_id='VIDNOART001', result_type='video', artwork=[]))
+        self.assertEqual(video['thumbnail'], 'https://i.ytimg.com/vi/VIDNOART001/hqdefault.jpg')
+
+    def test_only_explicit_track_genre_is_forwarded_not_a_result_category(self):
+        source = song()
+        source['genre'] = '  Dancehall & Reggae  '
+        source['category'] = 'Pop Hits'
+        self.assertEqual(search.normalize_song(source)['genre'], 'Dancehall & Reggae')
+        source['genre'] = 'Pop\nHits'
+        self.assertNotIn('genre', search.normalize_song(source))
 
     def test_bundled_runtime_imports_initializes_and_warms_without_network(self):
         archive = android / 'vendor/ytmusicapi-runtime.zip'

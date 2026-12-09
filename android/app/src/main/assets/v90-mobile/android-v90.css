@@ -78,3 +78,10 @@
   font-size: .85rem;
 }
 .bbx-mobile-lookahead input { flex: none; width: 18px; height: 18px; }
+
+.music-result-art-fallback-v80 { position:absolute; inset:0; z-index:0; display:flex; flex-direction:column;
+  align-items:center; justify-content:center; gap:5px; padding:14px; overflow:hidden; text-align:center;
+  background:radial-gradient(ellipse at 50% 15%,#514264,#252333 56%,#141a24); color:#f6eddc; }
+.music-result-art-fallback-v80 > span { color:#efc17d; font-size:28px; line-height:1; }
+.music-result-art-fallback-v80 > strong { max-width:100%; font-size:12px; line-height:1.25; }
+.music-result-art-fallback-v80 > small { max-width:100%; color:#c2b7c7; font-size:9px; line-height:1.2; }

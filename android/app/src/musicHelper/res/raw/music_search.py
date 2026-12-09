@@ -8,7 +8,8 @@ from urllib.parse import urlsplit
 
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}\Z')
 MARKER = 'BBX_MUSIC_SEARCH:'
-ART_HOSTS = {'i.ytimg.com', 'img.youtube.com', 'lh3.googleusercontent.com'}
+ART_HOSTS = {'i.ytimg.com', 'img.youtube.com', 'lh3.googleusercontent.com',
+             'yt3.ggpht.com', 'yt3.googleusercontent.com'}
 
 
 def _duration(value):
@@ -38,6 +39,14 @@ def _album_name(value):
     return str(value or '').strip()[:240]
 
 
+def _genre_name(row):
+    value = row.get('genre')
+    if not isinstance(value, str):
+        return ''
+    label = value.strip()[:80]
+    return label if label and not any(ord(char) < 32 or ord(char) == 127 for char in label) else ''
+
+
 def _artwork(thumbnails):
     if not isinstance(thumbnails, list):
         return ''
@@ -46,8 +55,12 @@ def _artwork(thumbnails):
         if not isinstance(item, dict) or not isinstance(item.get('url'), str):
             continue
         url = item['url']
-        parsed = urlsplit(url)
-        if parsed.scheme != 'https' or parsed.hostname not in ART_HOSTS:
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme != 'https' or parsed.hostname not in ART_HOSTS or parsed.port is not None
+                    or parsed.username is not None or parsed.password is not None):
+                continue
+        except ValueError:
             continue
         try:
             width = int(item.get('width') or 0)
@@ -71,14 +84,18 @@ def normalize_song(row):
     # playback source; missing display metadata must not make a search hit disappear.
     if not VIDEO_ID.fullmatch(video_id) or not title or not artist:
         return None
-    artwork = _artwork(row.get('thumbnails'))
-    return {
+    artwork = _artwork(row.get('thumbnails')) or f'https://i.ytimg.com/vi/{video_id}/hqdefault.jpg'
+    result = {
         'id':video_id, 'ytId':video_id, 'sourceId':video_id, 'provider':'youtube_music',
         'title':title, 'track':title, 'artist':artist, 'artists':artists,
         'album':album, 'albumId':str((row.get('album') or {}).get('id') or '')
             if isinstance(row.get('album'), dict) else '',
         'duration':seconds, 'artwork':artwork, 'thumbnail':artwork,
     }
+    genre = _genre_name(row)
+    if genre:
+        result['genre'] = genre
+    return result
 
 
 def normalize_video(row):
@@ -96,8 +113,8 @@ def normalize_video(row):
     artist = ' & '.join(artists)[:240]
     if not VIDEO_ID.fullmatch(video_id) or not title or not artist:
         return None
-    artwork = _artwork(row.get('thumbnails'))
-    return {
+    artwork = _artwork(row.get('thumbnails')) or f'https://i.ytimg.com/vi/{video_id}/hqdefault.jpg'
+    result = {
         'id':video_id, 'ytId':video_id, 'sourceId':video_id, 'provider':'youtube_music',
         'sourceType':'video', 'title':title, 'track':title, 'artist':artist, 'artists':artists,
         'album':_album_name(row.get('album')),
@@ -105,6 +122,10 @@ def normalize_video(row):
             if isinstance(row.get('album'), dict) else '',
         'duration':_duration(row.get('duration_seconds')), 'artwork':artwork, 'thumbnail':artwork,
     }
+    genre = _genre_name(row)
+    if genre:
+        result['genre'] = genre
+    return result
 
 
 def _ranked_rows(response, limit, allow_videos=False):

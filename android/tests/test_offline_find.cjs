@@ -109,32 +109,69 @@ test('Instant, submitted, and genre Find use the strict connection-aware source 
     'the offline-mode UI must state that only saved songs are searchable');
 });
 
-test('Collection keeps album playlists without a separate saved-song list and provides a default album', () => {
-  assert.match(offlinePanels, /<h2>Album playlists<\/h2>/,
-    'the Collection should retain the album-playlist feature');
-  assert.doesNotMatch(offlinePanels, /id="om-saved"|<h2>Saved songs<\/h2>/,
-    'Collection should not show an individual saved-song section');
-  assert.match(offlineMusicSource, /title:'My Album'[\s\S]*?Save songs to start your album/,
-    'a default album playlist should appear when the user has not created an album');
-  assert.match(offlineMusicSource, /release\.dataset\.omAlbumPlaylist = track\.album/,
-    'album cards should expose their album identity for exact playback and offline smoke checks');
-  assert.match(offlineMusicSource, /release\.dataset\.omTrackKeys = JSON\.stringify\(sorted\.map\(row => row\.key\)\)/,
-    'album cards should retain the exact saved track keys they can play');
-  assert.match(offlineMusicSource, /const defaultTracks = ungrouped\.length \? ungrouped : !playlists\.length \? songs : \[\]/,
-    'the default album should hold unassigned saved tracks or all saved tracks when no user playlist exists');
-  assert.match(offlineMusicSource, /if \(defaultTracks\.length \|\| !cards\.length \|\| !playlists\.length\)/,
-    'an empty Collection should still show the default album playlist');
-  assert.doesNotMatch(offlinePanels, /id="om-albums"|id="om-releases"/,
-    'album rows should live in the one album-playlist section, not a separate section');
+test('Find cards use source artwork fallbacks and never borrow a query-wide genre', () => {
+  const rendererStart = offlineMusicSource.indexOf('renderMusicSearchResults = ((original) => (tracks, type)');
+  const rendererEnd = offlineMusicSource.indexOf('const albumCache = new WeakMap()', rendererStart);
+  assert(rendererStart >= 0 && rendererEnd > rendererStart, 'the offline result-card renderer should be patched');
+  const renderer = offlineMusicSource.slice(rendererStart, rendererEnd);
+  assert.match(renderer, /thumbnail:matcher\?\.artworkFor\?\.\(track\)/,
+    'each card should use a validated provider thumbnail or a provider-ID artwork fallback');
+  assert.match(renderer, /original\(rows, type, ''\)/,
+    'the shared v90 renderer must not fill missing per-track genres from the query');
+  assert.match(renderer, /decorateSearchResultCards\?\.\(rows, id\('musicTorrGrid'\)\)/,
+    'failed artwork should fall back to a distinct title-and-artist card instead of a blank area');
+  assert.match(renderer, /genre:typeof track\.genre === 'string' \? track\.genre\.trim\(\) : ''/,
+    'only genre metadata attached to the individual recording may be displayed');
+  const submit = offlineMusicSource.indexOf('searchMusic = async (...args) => {');
+  assert.notEqual(submit, -1);
+  const results = offlineMusicSource.slice(submit);
+  assert.match(results, /renderMusicSearchResults\(result\.songs, 'audio', ''\)/,
+    'live and saved results must render without a search-level genre fallback');
+  assert.doesNotMatch(results.slice(0, results.indexOf('const artwork = track =>')), /inferMusicGenre|inferSearchGenre/,
+    'Find must not infer a recording genre from the query or artist');
+  assert.match(offlineMusicSource, /Track-level genres appear only when the source provides one/,
+    'the provider note should explain why unknown genres are not guessed');
+  const instant = fs.readFileSync(path.resolve(__dirname,
+    '../app/src/offlineMusic/assets/v90-offline/offline-find.js'), 'utf8');
+  assert.match(instant, /matcher\?\.artworkFor\?\.\(item\)/,
+    'instant Find rows should use the same safe source-ID artwork fallback');
+  assert.match(instant, /img\.onerror = \(\) => \{ img\.remove\(\); cover\.classList\.add\('is-empty-v76'\)/,
+    'instant Find rows should remain identifiable when both thumbnails fail');
 });
 
-test('Collection and Downloads share editable playlists with distinct saved-track cover art', () => {
+test('Collection shows saved albums and singles with Shuffle, without generated playlists or a saved-song section', () => {
+  assert.match(offlinePanels, /<h2 id="om-releases-title">Albums &amp; singles<\/h2>/,
+    'Collection should contain one albums-and-singles section');
+  assert.match(offlinePanels, /id="om-collection-shuffle"[^>]*>Shuffle<\/button>/,
+    'Collection should expose its all-saved-music Shuffle action');
+  assert.match(offlinePanels, /id="om-releases" class="om-cards"/);
+  assert.doesNotMatch(offlinePanels, /Album playlists|id="om-playlists"|id="om-new-playlist"|<h2>Saved songs<\/h2>/,
+    'Collection should not add playlist or saved-song sections');
+  assert.doesNotMatch(offlineMusicSource, /title:'My Album'|dataset\.omDefaultAlbum/,
+    'Collection should not invent a separate My Album card');
+  assert.match(offlineMusicSource, /const single = !track\.album \|\| track\.total === 1 \|\| norm\(track\.album\) === norm\(track\.title\)/,
+    'single releases should be shown as singles rather than merged into a saved-song list');
+  assert.match(offlineMusicSource, /release\.dataset\.omReleaseAlbum = track\.album/,
+    'album cards should expose their release identity for playback and offline smoke checks');
+  assert.match(offlineMusicSource, /release\.dataset\.omTrackKeys = JSON\.stringify\(sorted\.map\(row => row\.key\)\)/,
+    'album cards should retain the exact saved track keys they can play');
+  assert.match(offlineMusicSource, /single\.dataset\.omTrackKeys = JSON\.stringify\(\[track\.key\]\)/,
+    'single cards should retain the exact saved track key they can play');
+  assert.match(offlineMusicSource, /shuffle\.dataset\.omTrackKeys = JSON\.stringify\(songs\.map\(track => track\.key\)\)/,
+    'Shuffle should retain exact metadata for every saved recording without removing any audio');
+  assert.match(offlineMusicSource, /shuffle\.onclick = \(\) => playList\(shuffled\(saved\(\)\)\)/,
+    'Shuffle should play every saved recording in a newly randomized order');
+  assert.match(offlineMusicSource, /more\.onclick = \(\) => \{ visibleLimit \+= libraryPageSize; renderCollection\(\); \}/,
+    'large collections should remain fully accessible without adding a separate section');
+});
+
+test('Downloads retains editable user playlists with distinct saved-track cover art', () => {
   assert.match(offlineMusicSource, /function playlistCard\(list\)/,
-    'playlist controls and artwork should be shared between Collection and Downloads');
+    'Download playlists should retain their controls after being removed from Collection');
   assert.match(offlineMusicSource, /coverTracks\.map\(artwork\)/,
     'playlist covers must be assembled from saved track artwork rather than a shared generic cover');
   assert.match(offlineMusicSource, /id\('om-download-playlists'\)\.replaceChildren\([^\n]*playlistCard/,
-    'Downloads must show the same persisted playlists as Collection');
+    'Downloads should keep showing every persisted user playlist');
   assert.match(offlineMusicSource, /const action = editingPlaylistId \? 'playlist-update' : 'playlist-add'/,
     'the editor must add new playlists or update existing membership through the native bridge');
   assert.match(offlineMusicSource, /keys\.length > 120/,

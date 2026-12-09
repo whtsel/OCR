@@ -89,6 +89,18 @@ test('YouTube Music artwork reaches the shared renderer and native cover proxy',
   assert.equal(search.safeArtwork('/offline-music/mix.svg'), '/offline-music/mix.svg');
   assert.equal(search.safeArtwork('/bad\\path.svg'), '');
   assert.equal(search.safeArtwork('/bad\npath.svg'), '');
+  const sparse = {provider:'youtube_music', sourceId:'abcDEF12345', title:'Fixture Song', artist:'Fixture Artist'};
+  const candidates = search.artworkCandidates(sparse);
+  assert.equal(candidates.length, 2, 'a valid provider recording ID should supply YouTube thumbnail host fallbacks');
+  assert.equal(new URL(candidates[0], 'https://blackbox.invalid').searchParams.get('url'),
+    'https://i.ytimg.com/vi/abcDEF12345/hqdefault.jpg');
+  assert.equal(new URL(candidates[1], 'https://blackbox.invalid').searchParams.get('url'),
+    'https://img.youtube.com/vi/abcDEF12345/hqdefault.jpg');
+  assert.equal(search.artworkFor(sparse), candidates[0]);
+  assert.deepEqual(search.artworkCandidates({...sparse, thumbnail:source, artwork:'https://example.invalid/no.jpg'}),
+    [cover, ...candidates], 'artwork fallback order should keep safe source artwork before YouTube ID thumbnails');
+  assert.equal(search.artworkCandidates({...sparse, provider:'catalog', sourceId:'invalid'}).length, 0,
+    'an invalid source ID must not be interpolated into an image URL');
 
   const app = fs.readFileSync(path.resolve(__dirname, '../app/src/main/assets/v90/app.js'), 'utf8');
   const start = app.indexOf('safeArtwork=e=>');
@@ -108,8 +120,29 @@ test('YouTube Music artwork reaches the shared renderer and native cover proxy',
 
   const activity = fs.readFileSync(path.resolve(__dirname,
     '../app/src/main/java/com/blackboxstream/mobile/V90Activity.java'), 'utf8');
-  assert(activity.includes('ART_HOSTS') && activity.includes('"lh3.googleusercontent.com"'),
-    'the native same-origin artwork proxy must allow the YouTube Music thumbnail host');
+  assert(activity.includes('ART_HOSTS') && activity.includes('"lh3.googleusercontent.com"')
+      && activity.includes('"yt3.ggpht.com"'),
+    'the native same-origin artwork proxy must allow YouTube Music thumbnail hosts');
+  assert.match(activity, /for \(int redirects = 0; redirects <= 3; redirects\+\+\)/,
+    'the artwork proxy should follow only a small number of validated image redirects');
+  assert.match(activity, /ART_HOSTS\.contains\(uri\.getHost\(\)\)/,
+    'redirect targets must stay on the explicit trusted artwork host list');
+});
+
+test('Android provider cards display only per-row genres and repair missing or failed artwork', () => {
+  const mobile = fs.readFileSync(path.resolve(__dirname,
+    '../app/src/main/assets/v90-mobile/android-music.js'), 'utf8');
+  const start = mobile.indexOf('const results = search.rank(text, [sourceRows], 30)');
+  const end = mobile.indexOf("renderMusicSearchResults(results, 'audio', '');", start);
+  assert(start >= 0 && end > start, 'Android Find should normalize each provider result before rendering');
+  const render = mobile.slice(start, end + "renderMusicSearchResults(results, 'audio', '');".length);
+  assert.match(render, /thumbnail:search\.artworkFor\?\.\(row\)/,
+    'a missing provider image should use a trusted thumbnail for that exact source ID');
+  assert.match(render, /genre:typeof row\.genre === 'string' \? row\.genre\.trim\(\) : ''/,
+    'an inferred search genre must not be copied to every result');
+  assert.doesNotMatch(render, /inferSearchGenre|inferMusicGenre/);
+  assert.match(mobile, /decorateSearchResultCards\?\.\(results, grid\)/,
+    'image failures should become a readable title-and-artist fallback card');
 });
 
 test('source selection accepts only valid YouTube Music IDs', () => {

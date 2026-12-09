@@ -1,10 +1,11 @@
 <!-- Offline Music panels. The sibling Find view is the unmodified v90 Music markup. -->
 <section id="offline-collection" class="om-page" aria-labelledby="om-collection-title" hidden>
   <div class="om-mark"><img src="/offline-music/icon.svg" alt="" width="27" height="27"> BLACKBOX <span>MUSIC</span></div>
-  <header class="om-heading"><h1 id="om-collection-title">Your music<span>.</span></h1><p id="om-collection-count">Queue what you want. Play what’s saved.</p></header>
-  <section class="om-group">
-    <div class="om-section-head"><h2>Album playlists</h2><button type="button" class="om-link" id="om-new-playlist" disabled>New playlist</button></div>
-    <div id="om-playlists" class="om-cards"></div>
+  <header class="om-heading"><h1 id="om-collection-title">Your music<span>.</span></h1><p id="om-collection-count">Albums and singles saved on this device.</p></header>
+  <section class="om-group" aria-labelledby="om-releases-title">
+    <div class="om-section-head"><h2 id="om-releases-title">Albums &amp; singles</h2><button type="button" class="om-button om-primary" id="om-collection-shuffle" disabled>Shuffle</button></div>
+    <div id="om-releases" class="om-cards"></div>
+    <button type="button" class="om-link om-more" id="om-releases-more" hidden>Show more</button>
   </section>
 </section>
 <section id="offline-downloads" class="om-page" aria-labelledby="om-download-title" hidden>

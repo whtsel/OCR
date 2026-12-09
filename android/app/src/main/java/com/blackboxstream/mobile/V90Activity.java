@@ -28,6 +28,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -45,7 +46,7 @@ public final class V90Activity extends Activity {
     private static final String POLICY = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
             + "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; "
             + "frame-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'";
-    private static final Set<String> ART_HOSTS = new HashSet<>(Arrays.asList("image.tmdb.org", "i.ytimg.com", "img.youtube.com", "cdn-images.dzcdn.net", "is1-ssl.mzstatic.com", "lh3.googleusercontent.com"));
+    private static final Set<String> ART_HOSTS = new HashSet<>(Arrays.asList("image.tmdb.org", "i.ytimg.com", "img.youtube.com", "cdn-images.dzcdn.net", "is1-ssl.mzstatic.com", "lh3.googleusercontent.com", "yt3.ggpht.com", "yt3.googleusercontent.com"));
     private static final Set<String> MOBILE_ASSETS = new HashSet<>(Arrays.asList("android-api.js", "android-port.js", "android-catalogue.js", "android-music-search.js", "android-music.js", "android-v90.css"));
     private static final Set<String> OFFLINE_ASSETS = new HashSet<>(Arrays.asList("offline-find.js", "offline-music.js", "offline-music.css", "espresso.svg", "kwaku.svg", "mix.svg", "icon.svg"));
     private static final Pattern PLAYING_AUDIO = Pattern.compile("/playing-audio/([a-f0-9]{64})/([a-f0-9]{32})\\.m4a");
@@ -327,18 +328,32 @@ public final class V90Activity extends Activity {
     }
 
     private static WebResourceResponse artwork(URI uri) throws IOException {
-        if (!"https".equals(uri.getScheme()) || !ART_HOSTS.contains(uri.getHost()) || uri.getPort() != -1 || uri.getUserInfo() != null)
-            return response(403, "Forbidden", "text/plain", new byte[0]);
-        HttpsURLConnection req = (HttpsURLConnection) uri.toURL().openConnection();
-        req.setConnectTimeout(4500); req.setReadTimeout(6000); req.setInstanceFollowRedirects(false);
-        req.setRequestProperty("Accept", "image/webp,image/png,image/jpeg");
-        req.setRequestProperty("User-Agent", MediaSources.USER_AGENT);
-        try {
-            int status = req.getResponseCode(); String mime = req.getContentType();
-            if (status == 200 && ("image/jpeg".equals(mime) || "image/png".equals(mime) || "image/webp".equals(mime)) && req.getContentLengthLong() <= 2 * 1024 * 1024)
-                return response(200, "OK", mime, TorrentMeta.slurp(req.getInputStream(), 2 * 1024 * 1024));
-            return response(404, "Not Found", "text/plain", new byte[0]);
-        } finally { req.disconnect(); }
+        for (int redirects = 0; redirects <= 3; redirects++) {
+            if (!"https".equals(uri.getScheme()) || !ART_HOSTS.contains(uri.getHost())
+                    || uri.getPort() != -1 || uri.getUserInfo() != null || uri.toASCIIString().length() > 2048)
+                return response(403, "Forbidden", "text/plain", new byte[0]);
+            HttpsURLConnection req = (HttpsURLConnection) uri.toURL().openConnection();
+            req.setConnectTimeout(4500); req.setReadTimeout(6000); req.setInstanceFollowRedirects(false);
+            req.setRequestProperty("Accept", "image/webp,image/png,image/jpeg");
+            req.setRequestProperty("User-Agent", MediaSources.USER_AGENT);
+            try {
+                int status = req.getResponseCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    String location = req.getHeaderField("Location");
+                    if (location == null || location.length() > 2048) break;
+                    try { uri = uri.resolve(location); }
+                    catch (IllegalArgumentException invalid) { break; }
+                    continue;
+                }
+                String mime = req.getContentType();
+                if (mime != null) mime = mime.split(";", 2)[0].trim().toLowerCase(Locale.ROOT);
+                if (status == 200 && ("image/jpeg".equals(mime) || "image/png".equals(mime) || "image/webp".equals(mime))
+                        && req.getContentLengthLong() <= 2 * 1024 * 1024)
+                    return response(200, "OK", mime, TorrentMeta.slurp(req.getInputStream(), 2 * 1024 * 1024));
+                return response(404, "Not Found", "text/plain", new byte[0]);
+            } finally { req.disconnect(); }
+        }
+        return response(404, "Not Found", "text/plain", new byte[0]);
     }
 
     private static String mime(String name) {

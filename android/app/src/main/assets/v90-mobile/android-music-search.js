@@ -11,7 +11,8 @@
     return Number.isFinite(n) && n > 0 && n <= 1800 ? Math.round(n) : 0;
   };
   const artworkHosts = new Set(['image.tmdb.org', 'i.ytimg.com', 'img.youtube.com',
-    'cdn-images.dzcdn.net', 'is1-ssl.mzstatic.com', 'lh3.googleusercontent.com']);
+    'cdn-images.dzcdn.net', 'is1-ssl.mzstatic.com', 'lh3.googleusercontent.com',
+    'yt3.ggpht.com', 'yt3.googleusercontent.com']);
   function safeArtwork(value) {
     const source = String(value || '').trim();
     if (!source || /[\u0000-\u001f\u007f]/.test(source) || source.includes('\\')) return '';
@@ -28,6 +29,54 @@
       if (url.protocol !== 'https:' || !artworkHosts.has(url.hostname) || url.port || url.username || url.password) return '';
       return `/api/cover?url=${encodeURIComponent(url.href)}`;
     } catch { return ''; }
+  }
+  function artworkCandidates(row) {
+    const sourceId = selectedProviderId(row);
+    const values = [row?.thumbnail, row?.artwork,
+      sourceId ? `https://i.ytimg.com/vi/${sourceId}/hqdefault.jpg` : '',
+      sourceId ? `https://img.youtube.com/vi/${sourceId}/hqdefault.jpg` : ''];
+    return [...new Set(values.map(safeArtwork).filter(Boolean))];
+  }
+  const artworkFor = row => artworkCandidates(row)[0] || '';
+
+  function decorateSearchResultCards(rows, root) {
+    const target = root || (typeof document === 'undefined' ? null : document.querySelector('#musicTorrGrid'));
+    if (!target?.querySelectorAll) return;
+    const cards = [...target.querySelectorAll('.music-result-v47')];
+    cards.forEach((card, index) => {
+      const row = rows?.[index] || {};
+      const genre = card.querySelector('.music-search-genre-v52');
+      if (genre) {
+        genre.textContent = String(row.genre || '').trim();
+        genre.hidden = !genre.textContent;
+      }
+      const art = card.querySelector('.music-result-art-v47');
+      if (!art) return;
+      const sources = artworkCandidates(row);
+      let image = art.querySelector('img');
+      const showFallback = () => {
+        if (art.querySelector('[data-music-artwork-fallback]')) return;
+        const fallback = document.createElement('div');
+        fallback.className = 'music-result-art-fallback-v80';
+        fallback.dataset.musicArtworkFallback = 'true';
+        fallback.setAttribute('aria-hidden', 'true');
+        const mark = document.createElement('span'); mark.textContent = '♫';
+        const title = document.createElement('strong'); title.textContent = String(row.title || row.track || 'Music');
+        const artist = document.createElement('small'); artist.textContent = String(row.artist || row.channel || '');
+        fallback.append(mark, title, artist); art.prepend(fallback);
+      };
+      if (!sources.length) { image?.remove(); showFallback(); return; }
+      if (!image) {
+        image = document.createElement('img'); image.alt = ''; image.loading = 'lazy'; art.prepend(image);
+      }
+      let next = 0;
+      image.onerror = () => {
+        if (next < sources.length) image.src = sources[next++];
+        else { image.remove(); showFallback(); }
+      };
+      if (image.getAttribute('src') !== sources[0]) image.src = sources[0];
+      next = 1;
+    });
   }
 
   function tokenQuality(queryToken, fieldWords) {
@@ -178,7 +227,8 @@
   }
 
   const api = Object.freeze({normalize, score, rank, isConfident, confidentResults,
-    confidentProviderResults, providerResults, selectedProviderId, safeArtwork});
+    confidentProviderResults, providerResults, selectedProviderId, safeArtwork, artworkCandidates,
+    artworkFor, decorateSearchResultCards});
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   if (typeof window !== 'undefined') window.bbxAndroidMusicSearch = api;
 })();

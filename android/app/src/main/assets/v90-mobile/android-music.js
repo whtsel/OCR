@@ -278,16 +278,18 @@
       if (!current()) return;
       const providerRows = found.filter(row => row?.provider === 'youtube_music' && search.selectedProviderId(row));
       const sourceRows = providerRows.length ? providerRows : found;
-      const genre = inferSearchGenre(text, sourceRows);
-      const results = search.rank(text, [sourceRows], 30)
-        .map(row => ({...row, genre:inferMusicGenre(row, '') || genre}));
+      const results = search.rank(text, [sourceRows], 30).map(row => ({...row,
+        thumbnail:search.artworkFor?.(row) || row.thumbnail || row.artwork || '',
+        genre:typeof row.genre === 'string' ? row.genre.trim() : '',
+      }));
       const grid = byId('musicTorrGrid');
       if (grid) grid.className = 'music-results-v47';
-      renderMusicSearchResults(results, 'audio', genre);
+      renderMusicSearchResults(results, 'audio', '');
+      search.decorateSearchResultCards?.(results, grid);
       if (grid && results.length) {
         const note = el('div', 'music-provider-note-v63');
         note.innerHTML = providerRows.length
-          ? '<strong>YouTube Music matches</strong><span>Tracks are ranked against their title and credited artist.</span>'
+          ? '<strong>YouTube Music matches</strong><span>Track genres are shown only when the source supplies per-song metadata.</span>'
           : '<strong>Local song fallback</strong><span>Only close title or artist matches are shown; album text is not used as a match.</span>';
         grid.prepend(note);
       }
