@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import javax.net.ssl.HttpsURLConnection;
 
 /** Download-only BitTorrent v1 transport: TCP peers, BEP 9 metadata, HTTP(S)/UDP trackers and BEP 5 lookup. */
@@ -44,41 +45,83 @@ final class TorrentNetwork {
     private static final int TRACKER_LIMIT = 256 * 1024;
     private static final int MAX_PEERS = 60;
     private static final int IO_MS = 3500;
+    private static final int TRACKER_IO_MS = 1500;
     private static final int PORT = 49317; // Download-only: no inbound peer port is opened.
     private final byte[] peerId = random(20), nodeId = random(20);
     private final Stop stop;
     private final List<String> bootstrap;
+    private final Consumer<String> progress;
 
     TorrentNetwork(Stop stop) {
-        this(stop, Arrays.asList("router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "router.utorrent.com:6881"));
+        this(stop, Arrays.asList("router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "router.utorrent.com:6881"), message -> { });
     }
 
-    TorrentNetwork(Stop stop, List<String> bootstrap) {
-        this.stop = stop; this.bootstrap = bootstrap;
+    TorrentNetwork(Stop stop, Consumer<String> progress) {
+        this(stop, Arrays.asList("router.bittorrent.com:6881", "dht.transmissionbt.com:6881", "router.utorrent.com:6881"), progress);
+    }
+
+    TorrentNetwork(Stop stop, List<String> bootstrap) { this(stop, bootstrap, message -> { }); }
+
+    TorrentNetwork(Stop stop, List<String> bootstrap, Consumer<String> progress) {
+        this.stop = stop; this.bootstrap = bootstrap; this.progress = progress == null ? message -> { } : progress;
         System.arraycopy(PREFIX, 0, peerId, 0, PREFIX.length);
     }
 
     TorrentMeta resolve(TorrentMeta.Magnet request) throws IOException {
         long until = deadline(55);
-        IOException last = null;
         for (String exact : request.exact) {
             check(until);
+            progress.accept("Checking the magnet's HTTPS torrent descriptor…");
             try { return TorrentMeta.read(TorrentWebSeed.descriptor(exact)).withMagnet(request); }
-            catch (IOException unavailable) { last = unavailable; }
+            catch (IOException ignored) { /* Try the advertised peers and trackers. */ }
         }
-        List<InetSocketAddress> peers = announce(request.hash, request.trackers, request.peers, 1, until);
         Set<InetSocketAddress> tried = new HashSet<>();
-        for (int attempt = 0; attempt < 2; attempt++) {
-            for (InetSocketAddress address : peers) {
-                if (!tried.add(address)) continue;
-                check(until);
-                try (Peer peer = new Peer(address, request.hash)) {
-                    return TorrentMeta.fromMagnet(request, peer.metadata(until));
-                } catch (IOException unavailable) { last = unavailable; check(until); }
-            }
-            if (attempt == 0) peers = dht(request.hash, Math.min(until, deadline(15)));
+        if (!request.peers.isEmpty()) progress.accept("Trying the peer hints supplied by this magnet…");
+        TorrentMeta meta = tryMetadataPeers(request, peerHints(request.peers), tried, until);
+        if (meta != null) return meta;
+        int split = (request.trackers.size() + 1) / 2;
+        if (split > 0) {
+            progress.accept("Contacting the release's web trackers…");
+            List<String> firstTrackers = request.trackers.subList(0, split);
+            List<InetSocketAddress> peers = announce(request.hash, firstTrackers, Collections.emptyList(), 1, until);
+            meta = tryMetadataPeers(request, peers, tried, until);
+            if (meta != null) return meta;
         }
-        throw new IOException("No peer supplied verified magnet metadata. Try a link with active seeders or import its .torrent file.", last);
+        progress.accept("No tracker peer has answered yet; searching the public DHT…");
+        List<InetSocketAddress> peers = dht(request.hash, Math.min(until, deadline(15)));
+        meta = tryMetadataPeers(request, peers, tried, until);
+        if (meta != null) return meta;
+        if (split < request.trackers.size()) {
+            check(until);
+            progress.accept("Checking the remaining release trackers…");
+            List<String> remainingTrackers = request.trackers.subList(split, request.trackers.size());
+            peers = announce(request.hash, remainingTrackers, Collections.emptyList(), 1, until);
+            meta = tryMetadataPeers(request, peers, tried, until);
+            if (meta != null) return meta;
+        }
+        throw new IOException("No peer supplied verified magnet metadata. Try a link with active seeders or import its .torrent file.");
+    }
+
+    private List<InetSocketAddress> peerHints(List<String> hints) {
+        Set<InetSocketAddress> peers = new LinkedHashSet<>();
+        for (String hint : hints) {
+            if (peers.size() >= MAX_PEERS) break;
+            try { peers.add(address(hint)); } catch (IOException | IllegalArgumentException ignored) { }
+        }
+        return new ArrayList<>(peers);
+    }
+
+    private TorrentMeta tryMetadataPeers(TorrentMeta.Magnet request, List<InetSocketAddress> peers,
+                                         Set<InetSocketAddress> tried, long until) throws IOException {
+        for (InetSocketAddress address : peers) {
+            if (!tried.add(address)) continue;
+            check(until);
+            progress.accept("Requesting the verified manifest from a discovered peer…");
+            try (Peer peer = new Peer(address, request.hash)) {
+                return TorrentMeta.fromMagnet(request, peer.metadata(until));
+            } catch (IOException unavailable) { check(until); }
+        }
+        return null;
     }
 
     List<InetSocketAddress> discover(TorrentMeta meta) throws IOException {
@@ -101,15 +144,18 @@ final class TorrentNetwork {
             if (expired(until)) break;
             try { list.add(address(hint)); } catch (IOException | IllegalArgumentException ignored) { }
         }
-        // Query a few independent trackers; a dead tracker cannot block the entire swarm.
+        // Bound each announce to the job deadline. Mobile networks often drop UDP tracker packets.
+        int trackerNumber = 0;
         for (String link : trackers) {
             checkStop();
             if (expired(until) || list.size() >= MAX_PEERS) break;
+            trackerNumber++;
+            progress.accept("Checking tracker " + trackerNumber + " of " + trackers.size() + "…");
             try {
                 URI u = URI.create(link);
-                if (u.getScheme().equals("udp")) udpTracker(u, hash, left, list);
+                if (u.getScheme().equals("udp")) udpTracker(u, hash, left, list, until);
                 else {
-                    Bencode.Node response = Bencode.parse(trackerBody(u, hash, left));
+                    Bencode.Node response = Bencode.parse(trackerBody(u, hash, left, until));
                     compact(TorrentMeta.bytes(response, "peers"), 4, list);
                     compact(TorrentMeta.bytes(response, "peers6"), 16, list);
                     Bencode.Node plain = response.get("peers");
@@ -127,14 +173,15 @@ final class TorrentNetwork {
         return new ArrayList<>(list);
     }
 
-    private byte[] trackerBody(URI u, byte[] hash, long left) throws IOException {
+    private byte[] trackerBody(URI u, byte[] hash, long left, long until) throws IOException {
         String suffix = "info_hash=" + escaped(hash) + "&peer_id=" + escaped(peerId) + "&port=" + PORT
                 + "&uploaded=0&downloaded=0&left=" + Math.max(1, left) + "&compact=1&numwant=" + MAX_PEERS + "&event=started";
         URI endpoint = URI.create(u.toASCIIString() + (u.getRawQuery() == null ? "?" : "&") + suffix);
         if (u.getScheme().equals("https")) {
             HttpsURLConnection response = (HttpsURLConnection) endpoint.toURL().openConnection();
             response.setInstanceFollowRedirects(false);
-            response.setConnectTimeout(IO_MS); response.setReadTimeout(IO_MS);
+            int timeout = boundedTimeout(until, TRACKER_IO_MS);
+            response.setConnectTimeout(timeout); response.setReadTimeout(timeout);
             response.setRequestProperty("Accept-Encoding", "identity");
             try {
                 if (response.getResponseCode() != 200) throw new IOException("Tracker HTTP failure");
@@ -145,7 +192,8 @@ final class TorrentNetwork {
         String path = endpoint.getRawPath().isEmpty() ? "/" : endpoint.getRawPath();
         int port = endpoint.getPort() < 0 ? 80 : endpoint.getPort();
         try (Socket socket = new Socket()) {
-            socket.connect(checked(endpoint.getHost(), port), IO_MS); socket.setSoTimeout(IO_MS);
+            int timeout = boundedTimeout(until, TRACKER_IO_MS);
+            socket.connect(checked(endpoint.getHost(), port), timeout); socket.setSoTimeout(timeout);
             String query = "GET " + path + "?" + endpoint.getRawQuery() + " HTTP/1.1\r\nHost: " + endpoint.getRawAuthority()
                     + "\r\nUser-Agent: BlackBox-Android/1.1\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n";
             socket.getOutputStream().write(query.getBytes(StandardCharsets.US_ASCII));
@@ -191,10 +239,10 @@ final class TorrentNetwork {
         throw new IOException("Tracker header too long");
     }
 
-    private void udpTracker(URI uri, byte[] hash, long left, Set<InetSocketAddress> peers) throws IOException {
+    private void udpTracker(URI uri, byte[] hash, long left, Set<InetSocketAddress> peers, long until) throws IOException {
         try (DatagramSocket socket = new DatagramSocket()) {
             InetSocketAddress server = checked(uri.getHost(), uri.getPort());
-            socket.connect(server); socket.setSoTimeout(IO_MS);
+            socket.connect(server); socket.setSoTimeout(boundedTimeout(until, TRACKER_IO_MS));
             int tx = RANDOM.nextInt();
             byte[] hello = ByteBuffer.allocate(16).putLong(0x41727101980L).putInt(0).putInt(tx).array();
             socket.send(new DatagramPacket(hello, hello.length));
@@ -208,6 +256,7 @@ final class TorrentNetwork {
                     .putLong(0).putLong(Math.max(1, left)).putLong(0).putInt(2).putInt(0).putInt(RANDOM.nextInt())
                     .putInt(MAX_PEERS).putShort((short) PORT).array();
             socket.send(new DatagramPacket(announce, announce.length));
+            socket.setSoTimeout(boundedTimeout(until, TRACKER_IO_MS));
             reply.setLength(bytes.length); socket.receive(reply);
             body = ByteBuffer.wrap(bytes, 0, reply.getLength());
             if (body.remaining() >= 20 && body.getInt() == 1 && body.getInt() == tx) {
@@ -443,6 +492,11 @@ final class TorrentNetwork {
         if (stop.stopped() || Thread.currentThread().isInterrupted()) throw new IOException("Torrent operation was cancelled.");
     }
     private void check(long until) throws IOException { checkStop(); if (expired(until)) throw new SocketTimeoutException("The torrent peers didn't respond in time."); }
+    private int boundedTimeout(long until, int cap) throws IOException {
+        check(until);
+        long remaining = (until - System.nanoTime()) / 1000000L;
+        return (int) Math.max(1, Math.min(cap, remaining));
+    }
     private static long deadline(int seconds) { return System.nanoTime() + seconds * 1000000000L; }
     private static boolean expired(long until) { return System.nanoTime() - until >= 0; }
 }

@@ -1,14 +1,23 @@
 package com.blackboxstream.mobile;
 
 import java.io.ByteArrayInputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Host-side checks for the exact parsers and transport shipped in the APK. */
 public final class HostChecks {
@@ -125,6 +134,71 @@ public final class HostChecks {
         } finally { local.delete(); }
     }
 
+    private static void metadataPeer() throws Exception {
+        byte[] media = "test".getBytes(StandardCharsets.US_ASCII);
+        Map<String,Object> info = new HashMap<>();
+        info.put("length", media.length);
+        info.put("name", "fixture.mp4");
+        info.put("piece length", 16384);
+        info.put("pieces", TorrentMeta.sha1(media));
+        byte[] exactInfo = Bencode.encode(info);
+        byte[] hash = TorrentMeta.sha1(exactInfo);
+        ArrayList<String> phases = new ArrayList<>();
+        AtomicReference<Throwable> peerFailure = new AtomicReference<>();
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            listener.setSoTimeout(5000);
+            Thread peer = new Thread(() -> {
+                try (Socket socket = listener.accept()) {
+                    socket.setSoTimeout(5000);
+                    DataInputStream in = new DataInputStream(socket.getInputStream());
+                    DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                    int protocolSize = in.readUnsignedByte();
+                    byte[] protocol = new byte[protocolSize]; in.readFully(protocol);
+                    byte[] reserved = new byte[8]; in.readFully(reserved);
+                    byte[] requestedHash = new byte[20]; in.readFully(requestedHash);
+                    byte[] clientId = new byte[20]; in.readFully(clientId);
+                    if (!Arrays.equals(requestedHash, hash)) throw new IOException("Peer asked for the wrong torrent.");
+                    byte[] bittorrent = "BitTorrent protocol".getBytes(StandardCharsets.US_ASCII);
+                    byte[] flags = new byte[8]; flags[5] = 0x10;
+                    out.writeByte(bittorrent.length); out.write(bittorrent); out.write(flags); out.write(hash);
+                    out.write(new byte[20]); out.flush();
+
+                    int helloLength = in.readInt();
+                    byte[] clientHello = new byte[helloLength]; in.readFully(clientHello);
+                    if (clientHello.length < 2 || clientHello[0] != 20 || clientHello[1] != 0)
+                        throw new IOException("Missing extension handshake.");
+                    Map<String,Object> mapping = new HashMap<>(); mapping.put("ut_metadata", 3);
+                    Map<String,Object> hello = new HashMap<>(); hello.put("m", mapping); hello.put("metadata_size", exactInfo.length);
+                    byte[] encodedHello = Bencode.encode(hello);
+                    out.writeInt(encodedHello.length + 2); out.writeByte(20); out.writeByte(0); out.write(encodedHello); out.flush();
+
+                    int requestLength = in.readInt();
+                    byte[] request = new byte[requestLength]; in.readFully(request);
+                    if (request.length < 3 || request[0] != 20 || request[1] != 3)
+                        throw new IOException("Missing BEP 9 metadata request.");
+                    Bencode.Node requestBody = Bencode.prefix(request, 2);
+                    int piece = (int) TorrentMeta.num(requestBody, "piece", -1);
+                    if (TorrentMeta.num(requestBody, "msg_type", -1) != 0 || piece != 0)
+                        throw new IOException("Unexpected BEP 9 request.");
+                    Map<String,Object> header = new HashMap<>(); header.put("msg_type", 1); header.put("piece", piece);
+                    byte[] encodedHeader = Bencode.encode(header);
+                    out.writeInt(encodedHeader.length + 2 + exactInfo.length);
+                    out.writeByte(20); out.writeByte(3); out.write(encodedHeader); out.write(exactInfo); out.flush();
+                } catch (Throwable failed) { peerFailure.set(failed); }
+            }, "blackbox-bep9-fixture");
+            peer.start();
+            String magnet = "magnet:?xt=urn:btih:" + TorrentMeta.hex(hash) + "&x.pe=127.0.0.1%3A" + listener.getLocalPort();
+            TorrentMeta resolved = new TorrentNetwork(() -> false, phases::add).resolve(TorrentMeta.magnet(magnet));
+            peer.join(5000);
+            if (peer.isAlive()) throw new AssertionError("BEP 9 peer fixture did not finish.");
+            if (peerFailure.get() != null) throw new AssertionError("BEP 9 peer fixture failed.", peerFailure.get());
+            check("magnet lookup retrieves and verifies BEP 9 metadata from a peer", Arrays.equals(exactInfo, resolved.info)
+                    && resolved.items.size() == 1 && resolved.items.get(0).playable());
+            check("magnet lookup reports active peer-resolution progress", phases.stream().anyMatch(s -> s.contains("peer hints"))
+                    && phases.stream().anyMatch(s -> s.contains("verified manifest")));
+        }
+    }
+
     private static void webSeeds(String base, String hash, File path, byte[] video) throws Exception {
         String magnet = "magnet:?xt=urn:btih:";
         TorrentNetwork network = new TorrentNetwork(() -> false, Collections.emptyList());
@@ -161,6 +235,7 @@ public final class HostChecks {
         String base = args[0];
         byte[] video = Files.readAllBytes(new File(sourceDir, "dawn.mp4").toPath());
         byte[] audio = Files.readAllBytes(new File(sourceDir, "orbit.m4a").toPath());
+        metadataPeer();
         webSeeds(base, args[3], new File(args[2], "web-seed.part"), video);
         AtomicLong total = new AtomicLong();
         OfflineTransfer.Monitor monitor = new OfflineTransfer.Monitor() {

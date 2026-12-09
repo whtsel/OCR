@@ -41,6 +41,7 @@ final class V90Api {
         final String id = UUID.randomUUID().toString();
         volatile TorrentMeta meta;
         volatile String error;
+        volatile String message = "Resolving verified torrent metadata";
         volatile boolean cancelled;
         final MediaEntry.Kind kind;
         Resolve(MediaEntry.Kind kind) { this.kind = kind; }
@@ -293,7 +294,7 @@ final class V90Api {
         resolver.execute(() -> {
             try {
                 if (job.cancelled || closed) return;
-                TorrentMeta meta = loadManifest(link, () -> job.cancelled || closed);
+                TorrentMeta meta = loadManifest(link, () -> job.cancelled || closed, message -> job.message = message);
                 boolean playable = false;
                 for (TorrentMeta.Item f : meta.items) playable |= f.playable();
                 if (!playable) throw new IOException("There is no Android-playable audio or video file under 4 GiB in this torrent.");
@@ -306,8 +307,11 @@ final class V90Api {
         return new Reply(202, new JSONObject().put("job", job.id));
     }
 
-    private TorrentMeta loadManifest(String link, TorrentNetwork.Stop stopped) throws IOException {
-        if (MediaSources.torrentDescriptor(link)) return TorrentMeta.read(TorrentWebSeed.descriptor(link));
+    private TorrentMeta loadManifest(String link, TorrentNetwork.Stop stopped, java.util.function.Consumer<String> progress) throws IOException {
+        if (MediaSources.torrentDescriptor(link)) {
+            progress.accept("Downloading and verifying the HTTPS torrent descriptor…");
+            return TorrentMeta.read(TorrentWebSeed.descriptor(link));
+        }
         TorrentMeta.Magnet magnet = TorrentMeta.magnet(link);
         String hash = TorrentMeta.hex(magnet.hash);
         synchronized (this) {
@@ -321,7 +325,7 @@ final class V90Api {
             try { return TorrentMeta.read(TorrentMeta.slurp(new FileInputStream(cache), TorrentMeta.MAX_META)).withMagnet(magnet); }
             catch (IOException invalid) { /* Fetch verified metadata again. */ }
         }
-        return new TorrentNetwork(stopped).resolve(magnet);
+        return new TorrentNetwork(stopped, progress).resolve(magnet);
     }
 
     private synchronized Reply status(String path, boolean get) throws JSONException {
@@ -332,7 +336,7 @@ final class V90Api {
         else if (!get || parts.length != 4) return fail(400, "Invalid lookup status request.");
         if (job.cancelled) return ok(new JSONObject().put("state", "cancelled"));
         if (job.error != null) return ok(new JSONObject().put("state", "error").put("error", job.error));
-        if (job.meta == null) return ok(new JSONObject().put("state", "working").put("pct", 10).put("msg", "Resolving verified torrent metadata"));
+        if (job.meta == null) return ok(new JSONObject().put("state", "working").put("pct", 10).put("msg", job.message));
         JSONArray files = new JSONArray();
         for (TorrentMeta.Item f : job.meta.items) if (f.playable() && files.length() < 1024)
             files.put(new JSONObject().put("idx", f.index).put("name", f.name).put("len", f.length));
