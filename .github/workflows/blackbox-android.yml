@@ -81,3 +81,11 @@ jobs:
             python3 android/tests/run_device_fixtures.py
       - name: Verify the standalone transport build compiles (does not include the Music engine)
         run: bash android/tools/build_apk.sh "${{ runner.temp }}/BlackBox-Stream-Android-Transport.apk"
+      - name: Upload installable Android debug APK
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: BlackBox-Android-debug-${{ github.sha }}
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
