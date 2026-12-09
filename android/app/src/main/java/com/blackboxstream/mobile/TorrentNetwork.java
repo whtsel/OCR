@@ -45,7 +45,7 @@ final class TorrentNetwork {
     private static final int TRACKER_LIMIT = 256 * 1024;
     private static final int MAX_PEERS = 60;
     private static final int IO_MS = 3500;
-    private static final int TRACKER_IO_MS = 1500;
+    private static final int TRACKER_IO_MS = IO_MS;
     private static final int PORT = 49317; // Download-only: no inbound peer port is opened.
     private final byte[] peerId = random(20), nodeId = random(20);
     private final Stop stop;
