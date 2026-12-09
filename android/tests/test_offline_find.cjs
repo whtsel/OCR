@@ -116,6 +116,10 @@ test('Collection keeps album playlists without a separate saved-song list and pr
     'Collection should not show an individual saved-song section');
   assert.match(offlineMusicSource, /title:'My Album'[\s\S]*?Save songs to start your album/,
     'a default album playlist should appear when the user has not created an album');
+  assert.match(offlineMusicSource, /release\.dataset\.omAlbumPlaylist = track\.album/,
+    'album cards should expose their album identity for exact playback and offline smoke checks');
+  assert.match(offlineMusicSource, /release\.dataset\.omTrackKeys = JSON\.stringify\(sorted\.map\(row => row\.key\)\)/,
+    'album cards should retain the exact saved track keys they can play');
   assert.match(offlineMusicSource, /const defaultTracks = ungrouped\.length \? ungrouped : !playlists\.length \? songs : \[\]/,
     'the default album should hold unassigned saved tracks or all saved tracks when no user playlist exists');
   assert.match(offlineMusicSource, /if \(defaultTracks\.length \|\| !cards\.length \|\| !playlists\.length\)/,

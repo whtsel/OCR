@@ -535,6 +535,7 @@
     removeButton.dataset.omPlaylistRemove = list.id;
     const result = card({title:list.name}, `${count(rows.length)} saved`, [playButton, editButton, removeButton], true, rows);
     result.dataset.omPlaylistId = list.id;
+    result.dataset.omTrackKeys = JSON.stringify(rows.map(track => track.key));
     return result;
   }
   function renderCollection() {
@@ -555,6 +556,8 @@
       if (album && albumStatus(album).missing) controls.push(button('Queue missing', () => downloadMusicAlbumV63(album), 'om-link', `Queue missing: ${track.album}`));
       const release = card({...track, title:track.album}, `${track.albumArtist} · ${knownTotal}`, controls, true);
       release.classList.add('om-release');
+      release.dataset.omAlbumPlaylist = track.album;
+      release.dataset.omTrackKeys = JSON.stringify(sorted.map(row => row.key));
       cards.push(release);
     }
     const defaultTracks = ungrouped.length ? ungrouped : !playlists.length ? songs : [];
@@ -566,6 +569,7 @@
       const defaultAlbum = card({title:'My Album'}, defaultTracks.length
         ? `${count(defaultTracks.length)} saved` : 'Save songs to start your album.', controls, true, defaultTracks);
       defaultAlbum.dataset.omDefaultAlbum = 'true';
+      defaultAlbum.dataset.omTrackKeys = JSON.stringify(defaultTracks.map(track => track.key));
       cards.push(defaultAlbum);
     }
     id('om-playlists').replaceChildren(...cards);

@@ -102,13 +102,13 @@ def click(js, selector):
 def play_collection_track(js, track):
     key = json.dumps(track.get('key', ''))
     album = json.dumps(track.get('album', ''))
-    action = ("(()=>{const key=" + key + ",album=" + album + ";let row=null;"
-              "if(album)row=[...document.querySelectorAll('#om-playlists [data-om-album-playlist]')]"
-              ".find(item=>item.dataset.omAlbumPlaylist===album);"
-              "if(!row)row=document.querySelector('#om-playlists [data-om-default-album]');"
+    action = ("(()=>{const key=" + key + ",album=" + album + ";"
+              "const rows=[...document.querySelectorAll('#om-playlists [data-om-track-keys]')];"
+              "const has=item=>{try{return JSON.parse(item.dataset.omTrackKeys||'[]').includes(key)}catch{return false}};"
+              "let row=album?rows.find(item=>item.dataset.omAlbumPlaylist===album&&has(item)):null;"
+              "if(!row)row=rows.find(item=>item.dataset.omDefaultAlbum==='true'&&has(item));"
               "if(!row&&key){const list=JSON.parse(OfflineMusic.library()).playlists.find(item=>item.keys.includes(key));"
-              "if(list)row=[...document.querySelectorAll('#om-playlists [data-om-playlist-id]')]"
-              ".find(item=>item.dataset.omPlaylistId===list.id)}"
+              "if(list)row=rows.find(item=>item.dataset.omPlaylistId===list.id&&has(item))}"
               "const button=row?.querySelector('button[aria-label^=\"Play saved from \"],"
               "button[aria-label=\"Play My Album\"],button.om-round');"
               "if(!button||button.disabled)return false;button.click();return true})()")
