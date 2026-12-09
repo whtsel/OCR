@@ -56,6 +56,19 @@
       button('Add TMDB key', openSettings, 'primary'));
   };
 
+  // Match the PC v90 fast-source default: open the largest supported video in the selected release.
+  function pcFastVideoV90(manifest) {
+    const video = /\.(mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|wmv|ts|m2ts)$/i;
+    const sidecar = /\.(txt|nfo|jpg|jpeg|png|webp|gif|bmp|srt|vtt|ass|ssa|sub|idx|sfv|md5|sha1|url|html?|xml|json|torrent|exe|dll|msi|bat|cmd|ps1|scr|zip|rar|7z|iso|img|bin|dmg)$/i;
+    let best = null;
+    for (const file of manifest?.files || []) {
+      const name = String(file?.name || '');
+      if (sidecar.test(name) || !video.test(name)) continue;
+      if (!best || Number(file.len || file.length || 0) > Number(best.len || best.length || 0)) best = file;
+    }
+    return best;
+  }
+
   // Bind every chooser to the specific manifest job from the chosen source, not a recent torrent.
   openTorrent = async function (source, title, options = {}) {
     const link = String(source || '').trim();
@@ -96,9 +109,20 @@
           const manifest = reply.result;
           if (manifest?.job !== job || manifest.id !== manifest.info_hash || !manifest.files?.length)
             throw new Error('The exact source did not return a verified file list.');
+          const selected = pcFastVideoV90(manifest);
+          if (!selected) {
+            hideFinding();
+            toast('This link did not give a playable file. Try another source.');
+            return;
+          }
           node('settingsWrap').hidden = true;
           hideFinding();
-          showPlayer(manifest, title || manifest.name, options);
+          // The desktop fast path selects this same file itself. Disable the chooser's single-file
+          // shortcut so Android opens it only once, through the exact native hash/index endpoint.
+          showPlayer(manifest, name, {...options, autoStartSingle: false});
+          const row = document.querySelector(`#fileList .file[data-idx="${selected.idx}"]`);
+          await selectAndPlayFile(manifest, selected.idx, name, row || null, true,
+            options.mode === 'download' || options.saveCopy === true);
           return;
         }
         findingText(`${reply.msg || 'Waiting for the selected source…'} · ${Math.floor((Date.now() - started) / 1000)}s`);
@@ -140,7 +164,7 @@
     pane.classList.add('android-file-chooser');
     const message = node('playerMsg');
     message.classList.add('on');
-    message.textContent = 'Manifest verified. Choose the exact file; Android plays verified pieces as they arrive.';
+    message.textContent = 'Manifest verified. Opening the PC v90-selected video; Android plays hash-verified pieces as they arrive.';
     node('playerMode').textContent = 'Android player · exact torrent file';
   };
 

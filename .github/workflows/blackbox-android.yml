@@ -32,6 +32,8 @@ jobs:
       - name: Verify the original desktop source assets
         working-directory: android/app/src/main/assets/v90
         run: sha256sum -c ../../../../../V90-ASSETS.sha256
+      - name: Compare Android movie-source selection with PC v90
+        run: node --test android/tests/test_android_movie_source.cjs
       - name: Run HTTPS transport regressions
         run: python3 android/tests/run_host.py
       - name: Build app and instrumentation APKs
