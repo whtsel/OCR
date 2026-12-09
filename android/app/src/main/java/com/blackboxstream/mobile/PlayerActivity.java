@@ -209,16 +209,6 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
                 @Override public void onPageFinished(WebView view, String url) {
                     if (browserMode && browserLoaded) view.evaluateJavascript("window.bbxPlayerResume && window.bbxPlayerResume()", null);
                 }
-                @Override public void onReceivedError(WebView view, WebResourceRequest request, android.webkit.WebResourceError error) {
-                    String path = request.getUrl() == null ? null : request.getUrl().getEncodedPath();
-                    if (!request.isForMainFrame() && browserMode && mediaId != null
-                            && ("/player-stream/" + mediaId).equals(path)
-                            && error.getErrorCode() != WebViewClient.ERROR_ABORTED) {
-                        browserFailure = "The sandboxed browser could not read the verified movie stream.";
-                        browserError = true;
-                        showBrowserFallback();
-                    }
-                }
             });
             browserPlayer.setVisibility(View.GONE);
             stage.addView(browserPlayer, new FrameLayout.LayoutParams(-1, -1));
