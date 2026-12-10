@@ -1430,10 +1430,29 @@ public final class BlackBoxSmoke extends Instrumentation {
             playback = "playing=" + player.isPlaying() + ",time=" + player.getTime() + ",length=" + player.getLength();
         } catch (RuntimeException unavailable) { playback = "player-state-unavailable"; }
         String failure = playerFailure(screen);
-        return "LibVLC=" + playback + ", failure=" + failure + ", transfer="
+        return "LibVLC=" + playback + ", failure=" + failure + ", activityFinishing=" + screen.isFinishing()
+                + ", activityDestroyed=" + screen.isDestroyed() + ", transfer="
                 + (current == null ? "missing" : current.transfer) + ", bytes=" + TorrentJobs.received(current)
                 + ", active=" + TorrentJobs.active(current) + ", offline=" + (current != null && db.isOffline(current))
                 + (current != null && current.transferError != null ? ", transferError=" + current.transferError : "");
+    }
+
+    private void awaitTorrentPlayerAttached(String label, Activity screen, LibraryStore db, MediaEntry entry,
+                                            long timeout) throws Exception {
+        long end = SystemClock.uptimeMillis() + timeout;
+        while (SystemClock.uptimeMillis() < end) {
+            if (ui(() -> {
+                MediaEntry current = db.get(entry.id);
+                if (current == null) throw new AssertionError("Torrent library entry disappeared.");
+                if (current.transferError != null) throw new AssertionError("Torrent transfer failed: " + current.transferError);
+                String failure = playerFailure(screen);
+                if (!failure.isEmpty()) throw new AssertionError("LibVLC reported a playback failure: " + failure);
+                return current.transfer >= 0 && !db.isOffline(current) && vlcPlayer(screen) != null;
+            })) { assertPass(label, true); return; }
+            SystemClock.sleep(100);
+        }
+        String state = ui(() -> torrentPlaybackState(screen, db, entry));
+        assertPass(label + " (" + state + ")", false);
     }
 
     private void awaitTorrentPlayback(String label, Activity screen, LibraryStore db, MediaEntry entry,
@@ -1593,6 +1612,7 @@ public final class BlackBoxSmoke extends Instrumentation {
                 return findVlcLayout(movieScreen.getWindow().getDecorView()) != null && warning != null
                         && fallback != null && fallback.getVisibility() == View.GONE;
             }));
+            awaitTorrentPlayerAttached("LibVLC attaches before the queued torrent copy completes", movieScreen, db, entry, 5000);
             awaitTorrentPlayback("LibVLC streams torrent bytes before the offline copy is complete",
                     movieScreen, db, entry, 55000, 13500, 500);
             assertPass("LibVLC failure fallback is available without replacing the broad-codec default", ui(() -> {

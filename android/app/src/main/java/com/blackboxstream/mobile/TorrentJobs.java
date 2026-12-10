@@ -78,10 +78,24 @@ final class TorrentJobs {
         if (!item.streamable()) throw new IOException("This torrent file is not available for media playback.");
         return item;
     }
-    static MediaBytes open(MediaEntry e) throws IOException {
-        TorrentTransfer.Pieces p = STREAMS.get(e.transfer);
-        if (p == null) throw new IOException("The download hasn't reached a seeder yet.");
-        return p.reader();
+    static MediaBytes open(LibraryStore store, MediaEntry entry) throws IOException {
+        long deadline = System.nanoTime() + 45_000_000_000L;
+        for (;;) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Torrent stream opening was interrupted.");
+            MediaEntry current = store.get(entry.id);
+            if (current == null || !current.torrent()) throw new IOException("This torrent was removed.");
+            if (store.isOffline(current)) return new FileMediaBytes(store.offline(current));
+            if (current.transferError != null) throw new IOException(current.transferError);
+            if (current.transfer < 0) throw new IOException("The torrent transfer is no longer queued.");
+            TorrentTransfer.Pieces pieces = STREAMS.get(current.transfer);
+            if (pieces != null) return pieces.reader();
+            if (System.nanoTime() - deadline >= 0) throw new IOException("Waiting for the torrent worker to start timed out.");
+            try { Thread.sleep(100); }
+            catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Torrent stream opening was interrupted.", interrupted);
+            }
+        }
     }
     static void cancel(MediaEntry e) { TorrentTransfer.Pieces p = STREAMS.get(e.transfer); if (p != null) p.abandon(); }
 

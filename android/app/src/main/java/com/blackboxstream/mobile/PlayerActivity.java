@@ -339,7 +339,9 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         if (vlcPlayer == null && vlcFailure.isEmpty()) {
             if (entry.transferError != null && !store.isOffline(entry)) {
                 showVlcFailure(entry.transferError);
-            } else if (store.isOffline(entry) || TorrentJobs.active(entry)) {
+            } else if (entry.transfer >= 0 || store.isOffline(entry) || TorrentJobs.active(entry)) {
+                // Start the LibVLC request as soon as the job is queued. The loopback source waits
+                // for the worker's reader, so playback setup doesn't lag behind incoming pieces.
                 openVlc();
                 return;
             } else {
@@ -366,8 +368,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             streamServer = TorrentStreamServer.start(() -> {
                 MediaEntry current = store.get(mediaId);
                 if (current == null || !current.torrent()) throw new IOException("This torrent was removed.");
-                if (store.isOffline(current)) return new FileMediaBytes(store.offline(current));
-                return TorrentJobs.open(current);
+                return TorrentJobs.open(store, current);
             }, item.length, item.name);
 
             ArrayList<String> options = new ArrayList<>();

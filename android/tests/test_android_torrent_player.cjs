@@ -6,6 +6,7 @@ const path = require('node:path');
 const root = path.resolve(__dirname, '../app/src/main');
 const java = (name) => fs.readFileSync(path.join(root, 'java/com/blackboxstream/mobile', name), 'utf8');
 const player = java('PlayerActivity.java');
+const jobs = java('TorrentJobs.java');
 const transfer = java('TorrentTransfer.java');
 const network = java('TorrentNetwork.java');
 const webSeed = java('TorrentWebSeed.java');
@@ -23,6 +24,16 @@ const smoke = fs.readFileSync(path.resolve(__dirname, '../app/src/androidTest/ja
   assert.match(player, /:network-caching=/);
   assert.doesNotMatch(player, /WebView|movieResponse|movie-player\.html/,
     'the torrent movie path must not quietly fall back to HTML5 as its default');
+});
+
+test('LibVLC starts as soon as the torrent is queued and waits for its live reader', () => {
+  assert.match(player, /entry\.transfer >= 0 \|\| store\.isOffline\(entry\)/,
+    'do not delay LibVLC setup until after the transfer worker has received its first piece');
+  assert.match(player, /TorrentJobs\.open\(store, current\)/);
+  assert.match(jobs, /long deadline = System\.nanoTime\(\) \+ 45_000_000_000L/);
+  assert.match(jobs, /TorrentTransfer\.Pieces pieces = STREAMS\.get\(current\.transfer\)/,
+    'the loopback source waits for the scheduled worker to publish its reader');
+  assert.match(smoke, /LibVLC attaches before the queued torrent copy completes/);
 });
 
 test('torrent data is exposed on arrival without piece-hash gates in either transport path', () => {
