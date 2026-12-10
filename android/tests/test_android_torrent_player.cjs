@@ -14,6 +14,7 @@ const webSeed = java('TorrentWebSeed.java');
 const meta = java('TorrentMeta.java');
 const streamServer = java('TorrentStreamServer.java');
 const gradle = fs.readFileSync(path.resolve(__dirname, '../app/build.gradle'), 'utf8');
+const standaloneBuild = fs.readFileSync(path.resolve(__dirname, '../tools/build_apk.sh'), 'utf8');
 const smoke = fs.readFileSync(path.resolve(__dirname, '../app/src/androidTest/java/com/blackboxstream/mobile/BlackBoxSmoke.java'), 'utf8');
 
  test('torrent movies use LibVLC with progressive loopback ranges and embedded subtitle support', () => {
@@ -33,6 +34,11 @@ const smoke = fs.readFileSync(path.resolve(__dirname, '../app/src/androidTest/ja
   assert.match(player, /candidate\.play\(\);\s*refreshVlcUi\(\);/);
   assert.doesNotMatch(player, /WebView|movieResponse|movie-player\.html/,
     'the torrent movie path must not quietly fall back to HTML5 as its default');
+});
+
+test('standalone transport APK resolves LibVLC without enabling the Music helper', () => {
+  assert.match(standaloneBuild, /:app:assembleDebug -PbbxMusicHelper=false/);
+  assert.match(standaloneBuild, /tools\/pack_apk\.py" --check/);
 });
 
 test('LibVLC starts as soon as the torrent is queued and waits for its live reader', () => {
