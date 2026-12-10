@@ -289,7 +289,7 @@ final class V90Api {
         return ok(new JSONObject().put("sources", sources).put("note", note).put("providers", providers).put("index", index).put("indexStatus", indexStatus));
     }
 
-    /** Warm metadata and tracker peers for every source returned for this title, without delaying the UI. */
+    /** Warm tracker peers for every source returned for this title, without delaying the UI. */
     private void schedulePeerChecks(JSONArray sources) {
         for (int i = 0; i < sources.length(); i++) {
             JSONObject source = sources.optJSONObject(i);
@@ -300,10 +300,19 @@ final class V90Api {
     private void schedulePeerCheck(String link) {
         if (closed || link == null || link.length() > 12000) return;
         final String key;
+        final TorrentMeta.Magnet request;
+        final boolean descriptor;
         try {
-            if (link.regionMatches(true, 0, "magnet:?", 0, 8)) key = "btih:" + TorrentMeta.hex(TorrentMeta.magnet(link).hash);
-            else if (MediaSources.torrentDescriptor(link)) key = "url:" + link;
-            else return;
+            if (link.regionMatches(true, 0, "magnet:?", 0, 8)) {
+                request = TorrentMeta.magnet(link);
+                // Deduplicate only the same source URL: separate magnets for one hash may advertise different trackers.
+                key = "magnet:" + link;
+                descriptor = false;
+            } else if (MediaSources.torrentDescriptor(link)) {
+                request = null;
+                key = "url:" + link;
+                descriptor = true;
+            } else return;
         } catch (IOException | IllegalArgumentException invalid) { return; }
         long now = System.nanoTime();
         Long last = peerChecksStarted.get(key);
@@ -313,11 +322,17 @@ final class V90Api {
             backgroundPeerChecks.execute(() -> {
                 try {
                     if (closed) return;
-                    TorrentMeta meta = loadManifest(link, () -> closed, message -> { }, true);
-                    if (closed) return;
-                    // Persist the exact hash-matched manifest before tracker discovery so a tap can use it immediately.
-                    TorrentJobs.cacheDescriptor(app, meta);
-                    new TorrentNetwork(() -> closed).checkPeers(meta);
+                    TorrentNetwork network = new TorrentNetwork(() -> closed);
+                    if (descriptor) {
+                        // A .torrent URL must be fetched to learn its exact info hash and announce list.
+                        TorrentMeta meta = loadManifest(link, () -> closed, message -> { });
+                        if (closed) return;
+                        TorrentJobs.cacheDescriptor(app, meta);
+                        network.checkPeers(meta);
+                    } else {
+                        // A magnet already carries its info hash; find peers before requesting its manifest.
+                        network.checkPeers(request);
+                    }
                 } catch (IOException | RuntimeException ignored) {
                     // A background miss never blocks or marks the source unavailable; the tap can still retry it.
                 } finally { peerChecksRunning.remove(key); }
@@ -355,11 +370,6 @@ final class V90Api {
     }
 
     private TorrentMeta loadManifest(String link, TorrentNetwork.Stop stopped, java.util.function.Consumer<String> progress) throws IOException {
-        return loadManifest(link, stopped, progress, false);
-    }
-
-    private TorrentMeta loadManifest(String link, TorrentNetwork.Stop stopped, java.util.function.Consumer<String> progress,
-                                     boolean rememberMetadataPeers) throws IOException {
         if (MediaSources.torrentDescriptor(link)) {
             progress.accept("Downloading and verifying the HTTPS torrent descriptor…");
             return TorrentMeta.read(TorrentWebSeed.descriptor(link));
@@ -377,7 +387,7 @@ final class V90Api {
             try { return TorrentMeta.read(TorrentMeta.slurp(new FileInputStream(cache), TorrentMeta.MAX_META)).withMagnet(magnet); }
             catch (IOException invalid) { /* Fetch verified metadata again. */ }
         }
-        return new TorrentNetwork(stopped, progress, rememberMetadataPeers).resolve(magnet);
+        return new TorrentNetwork(stopped, progress).resolve(magnet);
     }
 
     private synchronized Reply status(String path, boolean get) throws JSONException {

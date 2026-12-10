@@ -38,16 +38,28 @@ public final class PeerChecks {
         check("exact v1 info hash matches independent libtorrent fixture", hex.equals(args[2]));
         check("cached descriptor keeps info hash and trackers", TorrentMeta.hex(TorrentMeta.read(metainfo.packed()).hash).equals(hex)
                 && TorrentMeta.read(metainfo.packed()).trackers.size() == 2);
-        TorrentNetwork network = new TorrentNetwork(() -> false, Collections.emptyList());
-        TorrentMeta magnet = network.resolve(TorrentMeta.magnet("magnet:?xt=urn:btih:" + hex + "&tr=" + args[3]));
-        check("BEP 9 magnet returns exact metadata from libtorrent through HTTP tracker", Arrays.equals(metainfo.info, magnet.info));
-        TorrentMeta udp = network.resolve(TorrentMeta.magnet("magnet:?xt=urn:btih:" + hex + "&tr=" + args[4]));
-        check("BEP 15 UDP tracker discovers the same seeder", Arrays.equals(metainfo.info, udp.info));
         TorrentMeta dht = new TorrentNetwork(() -> false, Collections.singletonList(args[5]))
                 .resolve(TorrentMeta.magnet("magnet:?xt=urn:btih:" + hex));
         check("trackerless magnet resolves via a BEP 5 lookup", Arrays.equals(metainfo.info, dht.info));
+        TorrentNetwork network = new TorrentNetwork(() -> false, Collections.emptyList());
+        String hashOnly = "magnet:?xt=urn:btih:" + hex;
+        TorrentMeta.Magnet tracked = TorrentMeta.magnet(hashOnly + "&tr=" + args[3]);
+        long parallelStarted = System.nanoTime();
+        List<java.net.InetSocketAddress> parallelWarm = network.checkPeers(TorrentMeta.magnet(hashOnly + "&tr=" + args[6] + "&tr=" + args[7]));
+        check("hash-only discovery contacts multiple trackers concurrently and warms responsive peers",
+                !parallelWarm.isEmpty() && System.nanoTime() - parallelStarted < TimeUnit.SECONDS.toNanos(6));
+        List<java.net.InetSocketAddress> warmedFromMagnet = network.checkPeers(tracked);
+        check("magnet tracker discovery caches peers without first resolving metadata", !warmedFromMagnet.isEmpty());
+        TorrentMeta magnet = network.resolve(TorrentMeta.magnet(hashOnly));
+        check("a trackerless tap resolves BEP 9 metadata from its warmed peer", Arrays.equals(metainfo.info, magnet.info));
+        TorrentMeta udpMeta = TorrentMeta.fromMagnet(TorrentMeta.magnet(hashOnly + "&tr=" + args[4]), metainfo.info);
+        check("BEP 15 UDP tracker discovers the same seeder",
+                !new TorrentNetwork(() -> false, Collections.emptyList()).discoverFresh(udpMeta).isEmpty());
+        TorrentMeta httpMeta = TorrentMeta.fromMagnet(tracked, metainfo.info);
+        check("HTTP tracker announces return the matching torrent peer",
+                !new TorrentNetwork(() -> false, Collections.emptyList()).discoverFresh(httpMeta).isEmpty());
         List<java.net.InetSocketAddress> warmed = network.checkPeers(metainfo);
-        check("background peer lookup caches only responsive swarm peers", !warmed.isEmpty());
+        check("descriptor peer lookup caches only responsive swarm peers", !warmed.isEmpty());
         check("the playback worker can use background peers without a second lookup",
                 new TorrentNetwork(() -> false, Collections.emptyList()).discover(metainfo).equals(warmed));
         refused("v2-only magnet fails explicitly", () -> TorrentMeta.magnet("magnet:?xt=urn:btmh:1220ff"));

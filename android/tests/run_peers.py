@@ -41,7 +41,12 @@ class HttpTracker(BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
-        params = dict(t.split('=', 1) for t in urlsplit(self.path).query.split('&') if '=' in t)
+        parsed = urlsplit(self.path)
+        if parsed.path == '/parallel-first':
+            self.server.parallel_observed = self.server.parallel_second.wait(0.8)
+        elif parsed.path == '/parallel-second':
+            self.server.parallel_second.set()
+        params = dict(t.split('=', 1) for t in parsed.query.split('&') if '=' in t)
         if unquote_to_bytes(params.get('info_hash', '')) != self.server.torrent_hash:
             self.send_error(400)
             return
@@ -87,6 +92,8 @@ def main():
         java = deps(classes, ['MediaEntry', 'MediaSources', 'OfflineTransfer', 'MediaBytes', 'Bencode', 'TorrentMeta',
                               'TorrentNetwork', 'TorrentWebSeed', 'TorrentTransfer', 'LanIdentity', 'LanShare'], 'PeerChecks')
         http = cleanup.enter_context(ThreadingHTTPServer(('127.0.0.1', 0), HttpTracker))
+        http.parallel_second = threading.Event()
+        http.parallel_observed = False
         udp = cleanup.enter_context(socketserver.UDPServer(('127.0.0.1', 0), UdpTracker))
         dht = cleanup.enter_context(socketserver.UDPServer(('127.0.0.1', 0), DhtSeed))
         links = [f'http://127.0.0.1:{port(http)}/announce', f'udp://127.0.0.1:{port(udp)}/announce']
@@ -126,7 +133,11 @@ def main():
             cleanup.callback(server.shutdown)
         try:
             subprocess.run([java, '-cp', str(classes), 'com.blackboxstream.mobile.PeerChecks', str(root), str(FIXTURES),
-                        str(info.info_hashes().v1), *links, f'127.0.0.1:{port(dht)}'], check=True, timeout=75)
+                        str(info.info_hashes().v1), *links, f'127.0.0.1:{port(dht)}',
+                        f'http://127.0.0.1:{port(http)}/parallel-first',
+                        f'http://127.0.0.1:{port(http)}/parallel-second'], check=True, timeout=75)
+            if not http.parallel_observed:
+                raise AssertionError('The two hash-only tracker announcements did not overlap.')
         except subprocess.CalledProcessError:
             for alert in session.pop_alerts():
                 if 'peer' in type(alert).__name__ or 'announce' in type(alert).__name__:
