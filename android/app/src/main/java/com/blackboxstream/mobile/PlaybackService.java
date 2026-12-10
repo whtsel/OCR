@@ -72,7 +72,7 @@ public final class PlaybackService extends Service {
     private int generation;
 
     private final Runnable prepareDeadline = () -> {
-        if (preparing) fail(entry.torrent() ? "Torrent playback timed out waiting for verified pieces. Check Library or try another source."
+        if (preparing) fail(entry.torrent() ? "Torrent playback timed out waiting for media bytes. Check Library or try another source."
                 : "This source did not open in time. Check the connection, retry, or download the file first.");
     };
 

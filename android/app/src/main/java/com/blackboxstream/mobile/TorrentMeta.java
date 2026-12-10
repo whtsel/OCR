@@ -23,8 +23,8 @@ final class TorrentMeta {
     static final int MAX_TRACKERS = 12;
     private static final int MAX_WEB_SEEDS = 4, MAX_EXACT = 2;
     static final long MAX_SWARM_BYTES = 256L << 30;
-    final byte[] info, hash, hashes;
-    final int pieceLength;
+    final byte[] info, hash;
+    final int pieceLength, pieceCount;
     final long length;
     final String name;
     final List<Item> items;
@@ -61,10 +61,12 @@ final class TorrentMeta {
         this.trackers = Collections.unmodifiableList(new ArrayList<>(trackers));
         this.peers = Collections.unmodifiableList(new ArrayList<>(peers));
         this.webSeeds = Collections.unmodifiableList(new ArrayList<>(webSeeds));
-        hashes = bytes(data, "pieces");
-        if (hashes == null || hashes.length == 0 || hashes.length % 20 != 0) {
+        byte[] pieceHashes = bytes(data, "pieces");
+        if (pieceHashes == null || pieceHashes.length == 0 || pieceHashes.length % 20 != 0) {
             throw new IOException("This file has no v1 pieces. Choose a BitTorrent v1 or hybrid torrent.");
         }
+        // Keep only the v1 piece count needed for layout; experimental transfers discard the hash bytes.
+        pieceCount = pieceHashes.length / 20;
         long piece = num(data, "piece length", 0);
         if (piece <= 0 || piece > 16 * 1024 * 1024) throw new IOException("Unsupported torrent piece size.");
         pieceLength = (int) piece;
@@ -98,7 +100,7 @@ final class TorrentMeta {
                 end = validLength(end + size);
             }
         }
-        if (end <= 0 || (end - 1) / pieceLength + 1 != hashes.length / 20) throw invalid();
+        if (end <= 0 || (end - 1) / pieceLength + 1 != pieceCount) throw invalid();
         length = end;
         items = Collections.unmodifiableList(parsed);
     }
@@ -155,11 +157,6 @@ final class TorrentMeta {
             if (f.offset + f.length <= position) lo = mid + 1; else hi = mid;
         }
         return lo;
-    }
-
-    boolean checksPiece(int piece, byte[] data) {
-        int at = piece * 20;
-        return MessageDigest.isEqual(sha1(data), Arrays.copyOfRange(hashes, at, at + 20));
     }
 
     byte[] packed() {

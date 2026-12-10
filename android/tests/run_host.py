@@ -93,7 +93,7 @@ class Fixture(BaseHTTPRequestHandler):
                 self.respond(302, Location='http://127.0.0.1:9/no')
                 return
             body = data[start:end + 1]
-            if mode == 'corrupt':
+            if mode == 'corrupt' and filename == 'dawn.mp4':
                 body = bytes([body[0] ^ 1]) + body[1:]
             elif mode == 'ignore-range' and filename == 'dawn.mp4':
                 self.respond(200, data)
@@ -158,7 +158,7 @@ def main():
         classes = temp / 'classes'
         classes.mkdir()
         sources = [str(MAIN / nm) for nm in ('MediaEntry.java', 'MediaSources.java', 'OfflineTransfer.java', 'Bencode.java', 'TorrentMeta.java',
-                                                      'TorrentNetwork.java', 'TorrentWebSeed.java', 'TorrentTransfer.java', 'MediaBytes.java', 'MediaRange.java', 'FileMediaBytes.java')]
+                                                      'TorrentNetwork.java', 'TorrentWebSeed.java', 'TorrentTransfer.java', 'MediaBytes.java', 'MediaRange.java', 'FileMediaBytes.java', 'TorrentStreamServer.java')]
         sources.append(str(ROOT / 'tests/HostChecks.java'))
         if os.environ.get('ECJ_JAR'):
             boot = os.environ['ANDROID_JAR']

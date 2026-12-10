@@ -29,7 +29,7 @@ final class TorrentJobs {
         File temp = new File(path.getParentFile(), hex + ".part");
         try {
             try (FileOutputStream out = new FileOutputStream(temp)) { out.write(meta.packed()); out.getFD().sync(); }
-            if (!temp.renameTo(path)) throw new IOException("Could not keep the verified torrent metadata.");
+            if (!temp.renameTo(path)) throw new IOException("Could not keep the validated torrent metadata.");
         } finally { temp.delete(); }
     }
 
@@ -50,11 +50,11 @@ final class TorrentJobs {
         TorrentMeta.Item item = meta.items.get(index);
         if (!item.streamable()) throw new OfflineTransfer.Rejected("This torrent file is not available for media playback.");
         TorrentTransfer.Pieces pieces = new TorrentTransfer.Pieces(part, meta, item);
-        // Create the path before exposing the blocking reader; its bytes are served only when verified.
+        // Create the sparse target before exposing the reader; playback waits only for bytes to arrive.
         try (FileOutputStream file = new FileOutputStream(part, false)) { }
         monitor.total(item.length);
         STREAMS.put(e.transfer, pieces);
-        try { TorrentTransfer.download(meta, item, pieces, part, new TorrentNetwork(monitor::stopped), monitor::stopped, verified -> { }); }
+        try { TorrentTransfer.download(meta, item, pieces, part, new TorrentNetwork(monitor::stopped), monitor::stopped, received -> { }); }
         catch (IOException failure) {
             pieces.abandon();
             if (monitor.stopped()) throw failure;
@@ -63,7 +63,8 @@ final class TorrentJobs {
     }
 
     static boolean streaming(MediaEntry e) { return received(e) > 0; }
-    static long received(MediaEntry e) { TorrentTransfer.Pieces p = STREAMS.get(e.transfer); return p == null ? 0 : p.received(); }
+    static boolean active(MediaEntry e) { return e != null && e.transfer >= 0 && STREAMS.containsKey(e.transfer); }
+    static long received(MediaEntry e) { TorrentTransfer.Pieces p = e == null ? null : STREAMS.get(e.transfer); return p == null ? 0 : p.received(); }
     static TorrentMeta.Item selectedFile(Context context, MediaEntry e) throws IOException {
         String[] fields = e == null ? new String[0] : e.source.split(":");
         if (fields.length != 3 || !fields[1].matches("[0-9a-f]{40}") || !fields[2].matches("[0-9]{1,4}"))

@@ -127,7 +127,7 @@ public final class TorrentActivity extends Activity {
 
     private void select(TorrentMeta meta, TorrentMeta.Item file) {
         new AlertDialog.Builder(this).setTitle("Try selected file?").setMessage(file.name + "\n" + Ui.bytes(file.length)
-                + " · The player checks the verified bytes. If supported, playback can start as they arrive; the completed file stays in Offline.")
+                + " · Experimental LibVLC streams bytes as they arrive without piece-hash checks. Corrupt data can break playback or the offline copy.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Start", (dialog, action) -> io.execute(() -> {
                     try {
                         MediaEntry entry = TorrentJobs.save(getApplicationContext(), meta, file);

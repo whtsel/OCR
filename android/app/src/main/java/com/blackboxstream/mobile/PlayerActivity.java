@@ -19,24 +19,18 @@ import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebResourceResponse;
-import android.webkit.WebSettings;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.HashMap;
-import java.util.Locale;
-import java.util.Map;
+import java.util.ArrayList;
+import org.videolan.libvlc.LibVLC;
+import org.videolan.libvlc.Media;
+import org.videolan.libvlc.util.VLCVideoLayout;
 
 public final class PlayerActivity extends Activity implements PlaybackService.Listener {
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -45,14 +39,17 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     private MediaEntry entry;
     private PlaybackService engine;
     private boolean bound, dragging, landscape, resumeOnShow = true, waitingTorrent;
-    private volatile boolean browserMode;
-    private boolean browserLoaded, browserError, browserCompleted;
-    private long browserStartedAt, browserLastPersist;
-    private String browserFailure = "";
+    private volatile boolean vlcMode;
+    private boolean vlcStarted, vlcCompleted, vlcResumeApplied;
+    private long vlcLastPersist, vlcResumeMs;
+    private String vlcFailure = "";
     private FrameLayout stage;
     private SurfaceView video;
     private SurfaceHolder surface;
-    private WebView browserPlayer;
+    private VLCVideoLayout vlcLayout;
+    private LibVLC vlc;
+    private org.videolan.libvlc.MediaPlayer vlcPlayer;
+    private TorrentStreamServer streamServer;
     private View art;
     private LinearLayout times, controls;
     private TextView title, meta, stageLabel, hint, left, right, play, back, next, save, offline, nativeFallback;
@@ -63,7 +60,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             if (entry != null) {
                 if (entry.transfer >= 0) Downloads.failIfMissing(PlayerActivity.this, entry);
                 updateLibrary();
-                if (browserMode) { updateMovieBrowser(); pollMovieBrowser(); }
+                if (vlcMode) updateVlc();
                 else if (waitingTorrent && engine != null) tryOpen();
             }
             main.postDelayed(this, 1200);
@@ -72,14 +69,15 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     private final ServiceConnection connection = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
             engine = ((PlaybackService.LocalBinder) service).get();
-            engine.show(PlayerActivity.this);
-            engine.observe(PlayerActivity.this);
-            if (surface != null) engine.display(PlayerActivity.this, surface);
-            if (browserMode) {
+            if (vlcMode) {
                 if (engine.entry() != null) engine.close();
-                updateMovieBrowser();
-            } else if (entry != null) tryOpen();
-            playerChanged();
+            } else {
+                engine.show(PlayerActivity.this);
+                engine.observe(PlayerActivity.this);
+                if (surface != null) engine.display(PlayerActivity.this, surface);
+                if (entry != null) tryOpen();
+                playerChanged();
+            }
         }
         @Override public void onServiceDisconnected(ComponentName name) {
             engine = null;
@@ -93,11 +91,11 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         mediaId = getIntent().getStringExtra(PlaybackService.EXTRA_ID);
         entry = store.get(mediaId);
         if (entry == null) { finish(); return; }
-        browserMode = entry.torrent() && !entry.music();
-        if (browserMode && !store.isOffline(entry) && entry.transfer < 0) {
+        vlcMode = entry.torrent() && !entry.music();
+        if (vlcMode && !store.isOffline(entry) && entry.transfer < 0) {
             try { Downloads.enqueue(this, entry); entry = store.get(mediaId); }
             catch (IOException | RuntimeException failed) {
-                browserFailure = failed.getMessage() == null ? "Could not start the torrent transfer." : failed.getMessage();
+                vlcFailure = failed.getMessage() == null ? "Could not start the torrent transfer." : failed.getMessage();
             }
         }
         setVolumeControlStream(android.media.AudioManager.STREAM_MUSIC);
@@ -119,24 +117,21 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         super.onStart();
         if (entry == null) return;
         bound = bindService(new Intent(this, PlaybackService.class), connection, Context.BIND_AUTO_CREATE);
-        if (browserMode && browserPlayer != null) {
-            browserPlayer.onResume();
-            if (browserLoaded) browserPlayer.evaluateJavascript("window.bbxPlayerResume && window.bbxPlayerResume()", null);
-            updateMovieBrowser();
-        }
+        if (vlcMode) updateVlc();
         main.post(poll);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
-        state.putBoolean("resumeOnShow", engine != null ? engine.playing() || engine.preparing() : resumeOnShow);
+        state.putBoolean("resumeOnShow", vlcMode ? vlcPlayer != null && vlcPlayer.isPlaying()
+                : engine != null ? engine.playing() || engine.preparing() : resumeOnShow);
     }
 
     @Override protected void onStop() {
         main.removeCallbacks(poll);
-        if (browserMode && browserPlayer != null) {
-            browserPlayer.evaluateJavascript("window.bbxPlayerPause && window.bbxPlayerPause()", null);
-            browserPlayer.onPause();
+        if (vlcMode) {
+            persistVlcPosition(false);
+            releaseVlc();
             stage.setKeepScreenOn(false);
         }
         if (engine != null) {
@@ -185,33 +180,14 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         Cinema.Film film = Cinema.fromTorrent(entry.source);
         art = film == null ? new Ui.OrbitArt(this, entry.music()) : CinemaViews.art(this, film);
         stage.addView(art, new FrameLayout.LayoutParams(-1, -1));
-        video = new SurfaceView(this);
-        video.setVisibility(View.INVISIBLE);
-        video.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        stage.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        if (browserMode) {
-            browserPlayer = new WebView(this);
-            browserPlayer.setBackgroundColor(Color.BLACK);
-            WebSettings settings = browserPlayer.getSettings();
-            settings.setJavaScriptEnabled(true); // Inline player controls only; no bridge or remote script.
-            settings.setDomStorageEnabled(false);
-            settings.setAllowFileAccess(false); settings.setAllowContentAccess(false);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-            settings.setSupportMultipleWindows(false); settings.setJavaScriptCanOpenWindowsAutomatically(false);
-            settings.setMediaPlaybackRequiresUserGesture(false);
-            browserPlayer.setWebViewClient(new WebViewClient() {
-                @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                    return !isPlayerOrigin(request.getUrl());
-                }
-                @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                    return movieResponse(request);
-                }
-                @Override public void onPageFinished(WebView view, String url) {
-                    if (browserMode && browserLoaded) view.evaluateJavascript("window.bbxPlayerResume && window.bbxPlayerResume()", null);
-                }
-            });
-            browserPlayer.setVisibility(View.GONE);
-            stage.addView(browserPlayer, new FrameLayout.LayoutParams(-1, -1));
+        if (vlcMode) {
+            vlcLayout = new VLCVideoLayout(this);
+            vlcLayout.setBackgroundColor(Color.BLACK);
+            vlcLayout.setVisibility(View.GONE);
+            vlcLayout.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            stage.addView(vlcLayout, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        } else {
+            addAndroidVideoView();
         }
         stageLabel = Ui.kicker(this, "OPENING MEDIA");
         Ui.pad(stageLabel, 10, 7);
@@ -222,18 +198,6 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         stage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             if (r - l != or - ol || b - t != ob - ot) sizeVideo();
         });
-        video.getHolder().addCallback(new SurfaceHolder.Callback() {
-            @Override public void surfaceCreated(SurfaceHolder holder) {
-                surface = holder;
-                if (engine != null) engine.display(PlayerActivity.this, holder);
-            }
-            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
-            @Override public void surfaceDestroyed(SurfaceHolder holder) {
-                surface = null;
-                if (engine != null) engine.display(PlayerActivity.this, null);
-            }
-        });
-
         if (!landscape) {
             Ui.gap(content, 23);
             title = Ui.text(this, entry.title, 32, Ui.INK, Ui.DISPLAY);
@@ -255,15 +219,21 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         content.addView(seek, new LinearLayout.LayoutParams(-1, Ui.dp(this, landscape ? 36 : 46)));
         seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar s, int position, boolean fromUser) {
-                if (!fromUser || engine == null) return;
-                long point = engine.duration() * position / s.getMax();
+                if (!fromUser) return;
+                long duration = vlcMode ? vlcDuration() : engine == null ? 0 : engine.duration();
+                long point = duration * position / s.getMax();
                 left.setText(Ui.clock(point));
-                if (!dragging) engine.seek(point); // keyboard / accessibility action
+                if (!dragging) {
+                    if (vlcMode) seekVlc(point);
+                    else if (engine != null) engine.seek(point);
+                }
             }
             @Override public void onStartTrackingTouch(SeekBar s) { dragging = true; }
             @Override public void onStopTrackingTouch(SeekBar s) {
                 dragging = false;
-                if (engine != null) engine.seek(engine.duration() * s.getProgress() / s.getMax());
+                long duration = vlcMode ? vlcDuration() : engine == null ? 0 : engine.duration();
+                if (vlcMode) seekVlc(duration * s.getProgress() / s.getMax());
+                else if (engine != null) engine.seek(duration * s.getProgress() / s.getMax());
             }
         });
         times = Ui.row(this);
@@ -273,11 +243,29 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         content.addView(times);
         Ui.gap(content, landscape ? 4 : 12);
         controls = Ui.row(this);
-        back = Ui.action(this, "−10 s", false, v -> { if (engine != null) engine.seek(engine.position() - 10000); });
+        back = Ui.action(this, "−10 s", false, v -> {
+            if (vlcMode) seekVlc(vlcPosition() - 10000);
+            else if (engine != null) engine.seek(engine.position() - 10000);
+        });
         back.setContentDescription("Back ten seconds");
-        next = Ui.action(this, "+10 s", false, v -> { if (engine != null) engine.seek(engine.position() + 10000); });
+        next = Ui.action(this, "+10 s", false, v -> {
+            if (vlcMode) seekVlc(vlcPosition() + 10000);
+            else if (engine != null) engine.seek(engine.position() + 10000);
+        });
         next.setContentDescription("Forward ten seconds");
         play = Ui.action(this, "Play", true, v -> {
+            if (vlcMode) {
+                if (vlcPlayer == null || !vlcFailure.isEmpty()) {
+                    vlcFailure = "";
+                    updateVlc();
+                } else if (vlcPlayer.isPlaying()) vlcPlayer.pause();
+                else {
+                    if (vlcCompleted) { vlcPlayer.setTime(0); vlcCompleted = false; }
+                    vlcPlayer.play();
+                }
+                updateVlc();
+                return;
+            }
             if (engine == null) return;
             if (entry.torrent() && !store.isOffline(entry) && entry.transfer < 0 && !engine.ready()) {
                 download(entry); tryOpen();
@@ -291,14 +279,9 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         Ui.gap(content, 8);
         hint = Ui.text(this, "", 13, Ui.MUTED, null);
         content.addView(hint);
-        nativeFallback = Ui.action(this, "Try Android player", false, v -> tryNativeFallback());
-        nativeFallback.setVisibility(browserMode ? View.VISIBLE : View.GONE);
+        nativeFallback = Ui.action(this, "Try Android fallback", false, v -> tryAndroidFallback());
+        nativeFallback.setVisibility(View.GONE);
         content.addView(nativeFallback);
-        if (browserMode) {
-            seek.setVisibility(View.GONE); times.setVisibility(View.GONE); controls.setVisibility(View.GONE);
-            hint.setText("Sandboxed browser player · verified torrent pieces stream here and save to Offline.");
-            hint.setVisibility(View.VISIBLE);
-        }
         if (!landscape) {
             Ui.gap(content, 24);
             LinearLayout actions = Ui.row(this);
@@ -323,222 +306,230 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         }
     }
 
-    private void updateMovieBrowser() {
-        if (!browserMode || browserPlayer == null || browserLoaded || stageLabel == null) return;
-        MediaEntry current = store.get(mediaId);
-        if (current == null) { showBrowserFailure("This movie is no longer in the Library."); return; }
-        entry = current;
-        if (!browserFailure.isEmpty()) { showBrowserFailure(browserFailure); return; }
-        if (store.isOffline(entry)) { loadMovieBrowser(); return; }
-        if (entry.transfer >= 0) {
-            long bytes = Downloads.received(store, entry);
-            if (bytes > 0 && TorrentJobs.streaming(entry)) { loadMovieBrowser(); return; }
-            stageLabel.setText(bytes > 0 ? "WAITING FOR VERIFIED VIDEO PIECES" : "WAITING FOR TORRENT DATA");
-            hint.setText(bytes > 0 ? "Preparing the browser stream · " + Ui.bytes(bytes) + " verified" : "Waiting for a seeder. The exact selected movie will stream as verified pieces arrive.");
-            hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
-            return;
-        }
-        if (entry.transferError != null) { showBrowserFailure(entry.transferError); return; }
-        stageLabel.setText("QUEUING TORRENT");
-        hint.setText("Starting the exact selected movie transfer…"); hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
-    }
-
-    private void loadMovieBrowser() {
-        if (!browserMode || browserPlayer == null || browserLoaded) return;
-        try {
-            TorrentJobs.selectedFile(this, entry);
-            String html;
-            try (java.io.InputStream input = getAssets().open("v90-mobile/movie-player.html")) {
-                html = new String(TorrentMeta.slurp(input, 24 * 1024), StandardCharsets.UTF_8);
+    private void addAndroidVideoView() {
+        if (video != null || stage == null) return;
+        video = new SurfaceView(this);
+        video.setVisibility(View.INVISIBLE);
+        video.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        int index = vlcLayout != null && vlcLayout.getParent() == stage ? stage.indexOfChild(vlcLayout) : stage.getChildCount();
+        stage.addView(video, index, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        video.getHolder().addCallback(new SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(SurfaceHolder holder) {
+                surface = holder;
+                if (engine != null) engine.display(PlayerActivity.this, holder);
             }
-            String source = "/player-stream/" + mediaId;
-            String resume = String.format(Locale.ROOT, "%.3f", Math.max(0, entry.positionMs) / 1000.0);
-            html = html.replace("__BBX_MEDIA_PATH__", source).replace("__BBX_START_SECONDS__", resume);
-            browserLoaded = true;
-            browserStartedAt = android.os.SystemClock.elapsedRealtime();
-            browserPlayer.setVisibility(View.VISIBLE);
-            video.setVisibility(View.GONE);
-            art.setVisibility(View.GONE);
-            stageLabel.setVisibility(View.GONE);
-            stage.setKeepScreenOn(true);
-            hint.setText("Browser player · the media type is checked from verified bytes · only verified torrent bytes are served.");
-            hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
-            browserPlayer.loadDataWithBaseURL("https://blackbox.invalid/player/", html, "text/html", "UTF-8", null);
-        } catch (IOException | RuntimeException failed) {
-            showBrowserFailure(failed.getMessage() == null ? "Couldn't open the verified movie stream." : failed.getMessage());
-        }
-    }
-
-    private void showBrowserFailure(String reason) {
-        browserFailure = reason;
-        browserError = true;
-        if (stageLabel != null) {
-            stageLabel.setText("STREAM NOT READY"); stageLabel.setVisibility(View.VISIBLE);
-        }
-        if (hint != null) {
-            hint.setText(reason); hint.setTextColor(Ui.RED); hint.setVisibility(View.VISIBLE);
-        }
-        if (nativeFallback != null) nativeFallback.setVisibility(View.VISIBLE);
-    }
-
-    private void showBrowserFallback() {
-        if (nativeFallback != null) nativeFallback.setVisibility(View.VISIBLE);
-        if (hint != null) {
-            hint.setText(browserFailure.isEmpty() ? "The browser could not render this video. Try the Android player." : browserFailure);
-            hint.setTextColor(Ui.RED); hint.setVisibility(View.VISIBLE);
-        }
-    }
-
-    private void tryNativeFallback() {
-        if (!browserMode) return;
-        browserMode = false;
-        browserLoaded = false;
-        browserError = false;
-        stage.setKeepScreenOn(false);
-        if (browserPlayer != null) {
-            browserPlayer.evaluateJavascript("window.bbxPlayerPause && window.bbxPlayerPause()", null);
-            browserPlayer.stopLoading();
-            browserPlayer.onPause();
-            browserPlayer.setVisibility(View.GONE);
-        }
-        video.setVisibility(View.INVISIBLE); art.setVisibility(View.VISIBLE);
-        stageLabel.setText("OPENING MEDIA"); stageLabel.setVisibility(View.VISIBLE);
-        seek.setVisibility(View.VISIBLE); times.setVisibility(View.VISIBLE); controls.setVisibility(View.VISIBLE);
-        nativeFallback.setVisibility(View.GONE);
-        hint.setText("Trying the Android player for this verified file…"); hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
-        if (engine != null) tryOpen();
-    }
-
-    private void pollMovieBrowser() {
-        if (!browserMode || !browserLoaded || browserPlayer == null) return;
-        browserPlayer.evaluateJavascript("window.bbxPlayerState ? window.bbxPlayerState() : null", value -> {
-            if (!browserMode || isFinishing() || value == null || "null".equals(value)) return;
-            try {
-                org.json.JSONObject state = new org.json.JSONObject(value);
-                int error = state.optInt("error");
-                double seconds = state.optDouble("currentTime");
-                boolean paused = state.optBoolean("paused", true);
-                if (error > 0) {
-                    browserError = true;
-                    browserFailure = error == 3 || error == 4
-                            ? "The sandbox browser could not decode this video format. Try the Android player or choose another file."
-                            : "The browser stream stopped. Check torrent progress and retry.";
-                    showBrowserFallback();
-                }
-                stage.setKeepScreenOn(!paused && error == 0);
-                if (!browserCompleted && seconds > 0) {
-                    if (browserLastPersist == 0 || android.os.SystemClock.elapsedRealtime() - browserLastPersist >= 5000) {
-                        MediaEntry current = store.get(mediaId);
-                        if (current != null) store.played(current, Math.round(seconds * 1000));
-                        browserLastPersist = android.os.SystemClock.elapsedRealtime();
-                    }
-                }
-                if (!browserError && seconds < 0.05 && android.os.SystemClock.elapsedRealtime() - browserStartedAt > 18000) {
-                    browserError = true;
-                    browserFailure = "The browser hasn't rendered a frame yet. Check torrent progress or try the Android player.";
-                    showBrowserFallback();
-                }
-                double duration = state.optDouble("duration");
-                if (duration > 0 && seconds >= duration - 0.5 && !browserCompleted) {
-                    MediaEntry current = store.get(mediaId);
-                    if (current != null) store.played(current, 0);
-                    browserCompleted = true;
-                }
-            } catch (org.json.JSONException ignored) { }
+            @Override public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) { }
+            @Override public void surfaceDestroyed(SurfaceHolder holder) {
+                surface = null;
+                if (engine != null) engine.display(PlayerActivity.this, null);
+            }
         });
     }
 
-    private boolean isPlayerOrigin(Uri uri) {
-        return uri != null && "https".equals(uri.getScheme()) && "blackbox.invalid".equals(uri.getHost())
-                && uri.getPort() == -1 && uri.getUserInfo() == null;
+    private void updateVlc() {
+        if (!vlcMode || stageLabel == null || isFinishing()) return;
+        MediaEntry fresh = store.get(mediaId);
+        if (fresh == null) {
+            showVlcFailure("This movie is no longer in the Library.");
+            return;
+        }
+        entry = fresh;
+        if (vlcPlayer == null && vlcFailure.isEmpty()) {
+            if (entry.transferError != null && !store.isOffline(entry)) {
+                showVlcFailure(entry.transferError);
+            } else if (store.isOffline(entry) || TorrentJobs.active(entry)) {
+                openVlc();
+                return;
+            } else {
+                stageLabel.setText(entry.transfer >= 0 ? "WAITING FOR TORRENT DATA" : "QUEUING TORRENT");
+                stageLabel.setVisibility(View.VISIBLE);
+                hint.setText(entry.transfer >= 0
+                        ? "Waiting for the torrent worker to connect. Playback starts as soon as bytes begin arriving."
+                        : "Starting the selected torrent transfer…");
+                hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
+            }
+        }
+        refreshVlcUi();
     }
 
-    private WebResourceResponse movieResponse(WebResourceRequest request) {
-        Uri uri = request.getUrl();
-        if (!"GET".equals(request.getMethod()) || !isPlayerOrigin(uri)) return response(403, "Forbidden", "text/plain", "Blocked");
-        java.util.regex.Matcher route = java.util.regex.Pattern.compile("/player-stream/([a-f0-9]{64})").matcher(uri.getEncodedPath());
-        if (request.isForMainFrame() || !browserMode || !route.matches() || mediaId == null
-                || !mediaId.equals(route.group(1))) return response(404, "Not Found", "text/plain", "No movie stream");
-        MediaBytes bytes = null;
+    private void openVlc() {
+        if (!vlcMode || vlcPlayer != null || !vlcFailure.isEmpty() || isFinishing()) return;
         try {
-            MediaEntry current = store.get(mediaId);
-            if (current == null || !current.torrent()) return response(404, "Not Found", "text/plain", "Movie removed");
-            TorrentMeta.Item item = TorrentJobs.selectedFile(this, current);
-            if (store.isOffline(current)) bytes = new FileMediaBytes(store.offline(current));
-            else if (current.transfer >= 0) {
-                try { bytes = TorrentJobs.open(current); }
-                catch (IOException notReady) {
-                    current = store.get(mediaId);
-                    if (current != null && store.isOffline(current)) bytes = new FileMediaBytes(store.offline(current));
-                    else throw notReady;
+            TorrentMeta.Item item = TorrentJobs.selectedFile(this, entry);
+            vlcResumeMs = Math.max(0, entry.positionMs);
+            vlcResumeApplied = vlcResumeMs == 0;
+            vlcStarted = false;
+            vlcCompleted = false;
+            streamServer = TorrentStreamServer.start(() -> {
+                MediaEntry current = store.get(mediaId);
+                if (current == null || !current.torrent()) throw new IOException("This torrent was removed.");
+                if (store.isOffline(current)) return new FileMediaBytes(store.offline(current));
+                return TorrentJobs.open(current);
+            }, item.length, item.name);
+
+            ArrayList<String> options = new ArrayList<>();
+            options.add("--no-video-title-show");
+            vlc = new LibVLC(getApplicationContext(), options);
+            org.videolan.libvlc.MediaPlayer candidate = new org.videolan.libvlc.MediaPlayer(vlc);
+            vlcPlayer = candidate;
+            candidate.setEventListener(event -> {
+                if (candidate != vlcPlayer) return;
+                if (event.type == org.videolan.libvlc.MediaPlayer.Event.Playing) {
+                    vlcStarted = true;
+                    if (!vlcResumeApplied && vlcResumeMs > 0) {
+                        vlcResumeApplied = true;
+                        candidate.setTime(vlcResumeMs);
+                    }
+                } else if (event.type == org.videolan.libvlc.MediaPlayer.Event.EncounteredError) {
+                    main.post(() -> {
+                        if (candidate != vlcPlayer) return;
+                        releaseVlc();
+                        showVlcFailure("LibVLC could not decode this stream. Check the selected file, available space, and seeder.");
+                    });
+                    return;
+                } else if (event.type == org.videolan.libvlc.MediaPlayer.Event.EndReached) {
+                    vlcCompleted = true;
+                    main.post(() -> { if (vlcMode) persistVlcPosition(true); });
                 }
+                main.post(() -> { if (vlcMode) refreshVlcUi(); });
+            });
+            candidate.getVLCVout().setVideoView(vlcLayout);
+            candidate.getVLCVout().attachViews();
+            Media media = new Media(vlc, Uri.parse(streamServer.url()));
+            media.setHWDecoderEnabled(true, false);
+            media.addOption(":network-caching=1500");
+            media.addOption(":avcodec-hw=any");
+            media.addOption(":sub-autodetect-file");
+            media.addOption(":subsdec-encoding=UTF-8");
+            candidate.setMedia(media);
+            media.release();
+            stageLabel.setText("OPENING IN LIBVLC");
+            hint.setText("LibVLC · Matroska, HEVC, AC3/EAC3/DTS and embedded subtitles · experimental no-piece-hash stream.");
+            hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
+            candidate.play();
+        } catch (IOException | RuntimeException | LinkageError failed) {
+            String reason = failed.getMessage() == null
+                    ? "LibVLC could not start. Try the Android fallback or check this file."
+                    : "LibVLC: " + failed.getMessage();
+            releaseVlc();
+            showVlcFailure(reason);
+        }
+    }
+
+    private void refreshVlcUi() {
+        if (!vlcMode || stageLabel == null) return;
+        long duration = vlcDuration();
+        long position = vlcPosition();
+        boolean playingNow = false;
+        try { playingNow = vlcPlayer != null && vlcPlayer.isPlaying(); }
+        catch (RuntimeException ignored) { }
+        boolean opened = vlcPlayer != null;
+        boolean picture = opened && vlcStarted && vlcFailure.isEmpty();
+        if (vlcLayout != null) vlcLayout.setVisibility(picture ? View.VISIBLE : View.GONE);
+        art.setVisibility(picture ? View.GONE : View.VISIBLE);
+        stage.setKeepScreenOn(picture && playingNow);
+        if (!dragging) {
+            left.setText(Ui.clock(position));
+            seek.setProgress(duration <= 0 ? 0 : (int) Math.min(1000, position * 1000 / duration));
+        }
+        right.setText(duration > 0 ? Ui.clock(duration) : opened ? "NO SEEK" : "—:—");
+        boolean canSeek = opened && duration > 0 && vlcFailure.isEmpty();
+        setEnabled(seek, canSeek); setEnabled(back, canSeek); setEnabled(next, canSeek);
+        setEnabled(play, opened || !vlcFailure.isEmpty() || entry != null && (entry.transfer >= 0 || store.isOffline(entry)));
+        play.setText(!vlcFailure.isEmpty() ? "Retry" : playingNow ? "Pause" : vlcCompleted ? "Replay" : "Play");
+        if (!vlcFailure.isEmpty()) {
+            stageLabel.setText("LIBVLC NEEDS HELP"); stageLabel.setVisibility(View.VISIBLE);
+            hint.setText(vlcFailure); hint.setTextColor(Ui.RED); hint.setVisibility(View.VISIBLE);
+            nativeFallback.setVisibility(View.VISIBLE);
+        } else if (!opened) {
+            stageLabel.setText(entry != null && entry.transfer >= 0 ? "WAITING FOR TORRENT DATA" : "OPENING TORRENT");
+            stageLabel.setVisibility(View.VISIBLE);
+            nativeFallback.setVisibility(View.GONE);
+        } else {
+            stageLabel.setText(vlcStarted ? playingNow ? "PLAYING" : "PAUSED" : "OPENING IN LIBVLC");
+            stageLabel.setVisibility(vlcStarted ? View.GONE : View.VISIBLE);
+            nativeFallback.setVisibility(View.GONE);
+            if (position > 0 && android.os.SystemClock.elapsedRealtime() - vlcLastPersist >= 5000) {
+                persistVlcPosition(false);
             }
-            if (bytes == null || bytes.size() != item.length) throw new IOException("The verified movie bytes are not ready yet.");
-            String rangeHeader = null;
-            for (Map.Entry<String, String> header : request.getRequestHeaders().entrySet())
-                if ("Range".equalsIgnoreCase(header.getKey())) { rangeHeader = header.getValue(); break; }
-            MediaRange range = MediaRange.parse(rangeHeader, bytes.size());
-            if (range == null) {
-                long total = bytes.size(); bytes.close(); bytes = null;
-                Map<String, String> invalid = mediaHeaders(); invalid.put("Content-Range", "bytes */" + total);
-                return new WebResourceResponse(mimeType(item.name), null, 416, "Range Not Satisfiable", invalid, new ByteArrayInputStream(new byte[0]));
+            if ((vlcCompleted || duration > 0 && position >= duration - 750) && !vlcCompleted) {
+                vlcCompleted = true;
+                persistVlcPosition(true);
             }
-            String mime = mediaMimeType(bytes, item.name);
-            Map<String, String> headers = mediaHeaders();
-            headers.put("Content-Length", Long.toString(range.length));
-            if (range.partial) headers.put("Content-Range", range.contentRange());
-            WebResourceResponse result = new WebResourceResponse(mime, null, range.partial ? 206 : 200,
-                    range.partial ? "Partial Content" : "OK", headers, range.open(bytes));
-            bytes = null; // The response stream owns the reader from this point.
-            return result;
-        } catch (IOException | RuntimeException failed) {
-            return response(503, "Service Unavailable", "text/plain", failed.getMessage() == null ? "Movie stream unavailable" : failed.getMessage());
-        } finally {
-            if (bytes != null) try { bytes.close(); } catch (IOException ignored) { }
+            hint.setText("Experimental: torrent bytes stream as received without piece-hash checks. Corrupt data may glitch or fail.");
+            hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
         }
     }
 
-    private static Map<String, String> mediaHeaders() {
-        Map<String, String> headers = new HashMap<>();
-        headers.put("Accept-Ranges", "bytes"); headers.put("Cache-Control", "no-store");
-        headers.put("X-Content-Type-Options", "nosniff"); headers.put("Cross-Origin-Resource-Policy", "same-origin");
-        return headers;
+    private void showVlcFailure(String reason) {
+        vlcFailure = reason == null || reason.trim().isEmpty() ? "LibVLC could not open this torrent stream." : reason;
+        refreshVlcUi();
     }
 
-    private static WebResourceResponse response(int status, String reason, String mime, String message) {
-        byte[] data = message.getBytes(StandardCharsets.UTF_8);
-        Map<String, String> headers = new HashMap<>(); headers.put("Content-Length", Integer.toString(data.length));
-        headers.put("Cache-Control", "no-store"); headers.put("X-Content-Type-Options", "nosniff");
-        return new WebResourceResponse(mime, "UTF-8", status, reason, headers, new ByteArrayInputStream(data));
-    }
-
-    private static String mediaMimeType(MediaBytes bytes, String filename) throws IOException {
-        byte[] header = new byte[(int) Math.min(512, bytes.size())];
-        int count = 0;
-        while (count < header.length) {
-            int read = bytes.read(count, header, count, header.length - count);
-            if (read <= 0) break;
-            count += read;
+    private void tryAndroidFallback() {
+        if (!vlcMode) return;
+        persistVlcPosition(false);
+        releaseVlc();
+        vlcMode = false;
+        vlcFailure = "";
+        if (vlcLayout != null) vlcLayout.setVisibility(View.GONE);
+        addAndroidVideoView();
+        video.setVisibility(View.INVISIBLE);
+        art.setVisibility(View.VISIBLE);
+        stageLabel.setText("OPENING ANDROID FALLBACK"); stageLabel.setVisibility(View.VISIBLE);
+        seek.setVisibility(View.VISIBLE); times.setVisibility(View.VISIBLE); controls.setVisibility(View.VISIBLE);
+        nativeFallback.setVisibility(View.GONE);
+        hint.setText("Trying Android's built-in decoder. This fallback supports fewer codecs than LibVLC.");
+        hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
+        if (engine != null) {
+            engine.show(this); engine.observe(this);
+            if (surface != null) engine.display(this, surface);
+            tryOpen();
         }
-        String detected = MediaSources.sniffMimeType(header, count);
-        return "application/octet-stream".equals(detected) ? mimeType(filename) : detected;
     }
 
-    private static String mimeType(String filename) {
-        String lower = filename == null ? "" : filename.toLowerCase(Locale.ROOT);
-        int dot = lower.lastIndexOf('.');
-        String extension = dot < 0 ? "" : lower.substring(dot + 1);
-        switch (extension) {
-            case "m4v": case "mov": return "video/mp4";
-            case "mp4": return "video/mp4";
-            case "webm": return "video/webm";
-            case "mkv": return "video/x-matroska";
-            case "3gp": return "video/3gpp";
-            case "avi": return "video/x-msvideo";
-            case "mpeg": case "mpg": return "video/mpeg";
-            case "ts": return "video/mp2t";
-            default: return "application/octet-stream";
+    private long vlcDuration() {
+        if (vlcPlayer == null) return 0;
+        try { return Math.max(0, vlcPlayer.getLength()); }
+        catch (RuntimeException ignored) { return 0; }
+    }
+
+    private long vlcPosition() {
+        if (vlcPlayer == null) return 0;
+        try { return Math.max(0, vlcPlayer.getTime()); }
+        catch (RuntimeException ignored) { return 0; }
+    }
+
+    private void seekVlc(long position) {
+        if (vlcPlayer == null) return;
+        long duration = vlcDuration();
+        long target = Math.max(0, duration > 0 ? Math.min(duration, position) : position);
+        try { vlcPlayer.setTime(target); } catch (RuntimeException ignored) { }
+    }
+
+    private void persistVlcPosition(boolean completed) {
+        MediaEntry current = store == null ? null : store.get(mediaId);
+        if (current == null) return;
+        long position = completed ? 0 : vlcPosition();
+        if (position > 0 || completed) store.played(current, position);
+        vlcLastPersist = android.os.SystemClock.elapsedRealtime();
+    }
+
+    private void releaseVlc() {
+        org.videolan.libvlc.MediaPlayer player = vlcPlayer;
+        vlcPlayer = null;
+        if (player != null) {
+            try { player.setEventListener(null); } catch (RuntimeException ignored) { }
+            try { player.stop(); } catch (RuntimeException ignored) { }
+            try { player.getVLCVout().detachViews(); } catch (RuntimeException ignored) { }
+            try { player.release(); } catch (RuntimeException ignored) { }
         }
+        LibVLC library = vlc;
+        vlc = null;
+        if (library != null) try { library.release(); } catch (RuntimeException ignored) { }
+        TorrentStreamServer server = streamServer;
+        streamServer = null;
+        if (server != null) server.close();
     }
 
     private void tryOpen() {
@@ -553,7 +544,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     }
 
     private void sizeVideo() {
-        if (engine == null || !engine.video()) return;
+        if (video == null || engine == null || !engine.video()) return;
         int w = stage.getWidth(), h = stage.getHeight();
         int vw = engine.videoWidth(), vh = engine.videoHeight();
         if (w <= 0 || h <= 0 || vw <= 0 || vh <= 0) return;
@@ -565,20 +556,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
 
     @Override public void playerChanged() {
         if (stage == null) return;
-        if (browserMode) {
-            if (video != null) video.setVisibility(View.GONE);
-            if (browserPlayer != null) browserPlayer.setVisibility(browserLoaded ? View.VISIBLE : View.GONE);
-            art.setVisibility(browserLoaded ? View.GONE : View.VISIBLE);
-            stageLabel.setVisibility(browserLoaded && !browserError ? View.GONE : View.VISIBLE);
-            if (browserError) stageLabel.setText("BROWSER PLAYER NEEDS HELP");
-            else if (!browserLoaded && entry != null && entry.transfer >= 0 && TorrentJobs.received(entry) > 0)
-                stageLabel.setText("WAITING FOR VERIFIED VIDEO PIECES");
-            else if (!browserLoaded) stageLabel.setText("OPENING VERIFIED STREAM");
-            if (seek != null) seek.setVisibility(View.GONE);
-            if (times != null) times.setVisibility(View.GONE);
-            if (controls != null) controls.setVisibility(View.GONE);
-            return;
-        }
+        if (vlcMode) { refreshVlcUi(); return; }
         boolean loaded = engine != null && engine.entry() != null && mediaId.equals(engine.entry().id);
         boolean ready = loaded && engine.ready();
         boolean playing = ready && engine.playing();
@@ -605,7 +583,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         stageLabel.setVisibility(picture && !engine.buffering() ? View.GONE : View.VISIBLE);
         stageLabel.setText(error != null ? "CAN'T PLAY" : busy ? "OPENING MEDIA" : ready && engine.buffering() ? "BUFFERING"
                 : ready && !picture ? "AUDIO" : "PLAYER");
-        String text = error != null ? error : waitingTorrent ? "Waiting for verified torrent pieces…" : busy ? "Opening in the Android player…" : ready && engine.buffering() ? "Buffering…"
+        String text = error != null ? error : waitingTorrent ? "Waiting for torrent bytes…" : busy ? "Opening in the Android player…" : ready && engine.buffering() ? "Buffering…"
                 : ready && duration <= 0 ? "This stream has no seekable timeline." : ready && !picture
                 ? engine.inBackgroundSession() ? "Audio can continue while you use other apps."
                 : "Audio will pause when you leave the player." : "";
@@ -672,12 +650,8 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     private void toast(String message) { if (message != null) Toast.makeText(this, message, Toast.LENGTH_LONG).show(); }
 
     @Override protected void onDestroy() {
-        if (browserPlayer != null) {
-            browserPlayer.stopLoading();
-            browserPlayer.loadUrl("about:blank");
-            browserPlayer.destroy();
-            browserPlayer = null;
-        }
+        persistVlcPosition(false);
+        releaseVlc();
         super.onDestroy();
     }
 }

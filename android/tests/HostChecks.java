@@ -6,11 +6,17 @@ import java.io.DataOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.net.InetAddress;
+import java.net.HttpURLConnection;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URI;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.io.RandomAccessFile;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -110,26 +116,26 @@ public final class HostChecks {
         }
         Memory media = new Memory();
         MediaRange range = MediaRange.parse("bytes=2-5", bytes.length);
-        check("browser video range parses an exact inclusive interval", range != null && range.partial
+        check("media byte-range range parses an exact inclusive interval", range != null && range.partial
                 && range.start == 2 && range.length == 4 && range.contentRange().equals("bytes 2-5/10"));
         try (java.io.InputStream in = range.open(media)) {
-            check("browser video range reads only the verified requested bytes",
+            check("media byte-range range reads only the requested bytes",
                     Arrays.equals(new byte[] {'2','3','4','5'}, TorrentMeta.slurp(in, 100)));
         }
-        check("closing a browser video response releases its media reader", media.closed);
+        check("closing a media byte-range response releases its media reader", media.closed);
         MediaRange suffix = MediaRange.parse("bytes=-3", bytes.length);
         try (java.io.InputStream in = suffix.open(new Memory())) {
-            check("browser video supports suffix ranges used for trailing MP4 metadata",
+            check("media byte-range supports suffix ranges used for trailing MP4 metadata",
                     "789".equals(new String(TorrentMeta.slurp(in, 100), StandardCharsets.US_ASCII)));
         }
         MediaRange full = MediaRange.parse(null, bytes.length);
-        check("browser video supports a full sequential stream when WebView omits Range",
+        check("media byte-range supports a full stream when the client omits Range",
                 full != null && !full.partial && full.length == bytes.length);
-        check("browser video clips an open-ended range to the file size",
+        check("media byte-range clips an open-ended range to the file size",
                 MediaRange.parse("bytes=8-", bytes.length).contentRange().equals("bytes 8-9/10"));
-        check("browser video rejects unsatisfiable and multipart ranges",
+        check("media byte-range rejects unsatisfiable and multipart ranges",
                 MediaRange.parse("bytes=10-", bytes.length) == null && MediaRange.parse("bytes=0-1,4-5", bytes.length) == null);
-        check("browser video rejects malformed ranges and empty media",
+        check("media byte-range rejects malformed ranges and empty media",
                 MediaRange.parse("bytes=x-y", bytes.length) == null && MediaRange.parse("bytes=0-1", 0) == null);
 
         File local = File.createTempFile("bbx-media-range-", ".mp4");
@@ -137,18 +143,99 @@ public final class HostChecks {
             Files.write(local.toPath(), bytes);
             byte[] chunk = new byte[4];
             try (MediaBytes offline = new FileMediaBytes(local)) {
-                check("offline browser reader opens the exact completed-copy size", offline.size() == bytes.length);
-                check("offline browser reader supports random byte seeks", offline.read(6, chunk, 0, chunk.length) == 4
+                check("offline media reader opens the exact completed-copy size", offline.size() == bytes.length);
+                check("offline media reader supports random byte seeks", offline.read(6, chunk, 0, chunk.length) == 4
                         && Arrays.equals(new byte[] {'6','7','8','9'}, chunk));
-                check("offline browser reader clips reads at end of file", offline.read(8, chunk, 0, chunk.length) == 2
+                check("offline media reader clips reads at end of file", offline.read(8, chunk, 0, chunk.length) == 2
                         && chunk[0] == '8' && chunk[1] == '9');
-                check("offline browser reader reports EOF past the verified copy", offline.read(bytes.length, chunk, 0, 1) == -1);
+                check("offline media reader reports EOF past the completed copy", offline.read(bytes.length, chunk, 0, 1) == -1);
             }
             try (java.io.InputStream in = MediaRange.parse("bytes=7-9", bytes.length).open(new FileMediaBytes(local))) {
                 check("offline copies use the same bounded range response as live torrents",
                         "789".equals(new String(TorrentMeta.slurp(in, 100), StandardCharsets.US_ASCII)));
             }
         } finally { local.delete(); }
+    }
+
+    private static void streamServer() throws Exception {
+        byte[] data = "matroska-byte-range-fixture".getBytes(StandardCharsets.US_ASCII);
+        class Memory implements MediaBytes {
+            private final byte[] bytes;
+            Memory(byte[] bytes) { this.bytes = bytes; }
+            @Override public long size() { return bytes.length; }
+            @Override public int read(long offset, byte[] out, int start, int count) {
+                if (offset >= bytes.length) return -1;
+                int n = (int) Math.min(count, bytes.length - offset);
+                System.arraycopy(bytes, (int) offset, out, start, n);
+                return n;
+            }
+            @Override public void close() { }
+        }
+        try (TorrentStreamServer server = TorrentStreamServer.start(() -> new Memory(data), data.length, "feature.mkv")) {
+            URL stream = new URL(server.url());
+            HttpURLConnection range = (HttpURLConnection) stream.openConnection();
+            range.setRequestProperty("Range", "bytes=2-8");
+            range.setConnectTimeout(2000); range.setReadTimeout(2000);
+            try {
+                check("LibVLC loopback bridge serves an exact HTTP byte range", range.getResponseCode() == 206
+                        && range.getContentLengthLong() == 7);
+                check("LibVLC loopback bridge preserves Matroska MIME and Content-Range",
+                        "video/x-matroska".equals(range.getContentType())
+                                && ("bytes 2-8/" + data.length).equals(range.getHeaderField("Content-Range")));
+                check("LibVLC receives only the selected range bytes",
+                        Arrays.equals(Arrays.copyOfRange(data, 2, 9), TorrentMeta.slurp(range.getInputStream(), 100)));
+            } finally { range.disconnect(); }
+
+            HttpURLConnection head = (HttpURLConnection) stream.openConnection();
+            head.setRequestMethod("HEAD");
+            try {
+                check("LibVLC loopback bridge answers HEAD without opening media bytes",
+                        head.getResponseCode() == 200 && head.getContentLengthLong() == data.length);
+            } finally { head.disconnect(); }
+
+            HttpURLConnection unknown = (HttpURLConnection) new URL("http://127.0.0.1:" + stream.getPort() + "/not-the-secret-route").openConnection();
+            try { check("LibVLC loopback bridge rejects requests without its random route", unknown.getResponseCode() == 404); }
+            finally { unknown.disconnect(); }
+        }
+    }
+
+    private static void unverifiedTorrentPieces(File directory) throws Exception {
+        byte[] original = new byte[] {11, 12, 13, 14, 21, 22, 23, 24};
+        byte[] hashes = new byte[40];
+        System.arraycopy(TorrentMeta.sha1(Arrays.copyOfRange(original, 0, 4)), 0, hashes, 0, 20);
+        System.arraycopy(TorrentMeta.sha1(Arrays.copyOfRange(original, 4, 8)), 0, hashes, 20, 20);
+        Map<String,Object> info = new HashMap<>();
+        info.put("length", original.length); info.put("name", "unverified.mkv");
+        info.put("piece length", 4); info.put("pieces", hashes);
+        Map<String,Object> root = new HashMap<>(); root.put("info", info);
+        TorrentMeta meta = TorrentMeta.read(Bencode.encode(root));
+        TorrentMeta.Item item = meta.items.get(0);
+        File target = File.createTempFile("bbx-unverified-", ".part", directory);
+        try {
+            TorrentTransfer.Pieces pieces = new TorrentTransfer.Pieces(target, meta, item);
+            try (MediaBytes reader = pieces.reader(); RandomAccessFile output = new RandomAccessFile(target, "rw")) {
+                output.setLength(item.length);
+                byte[] actual = new byte[4];
+                CountDownLatch entered = new CountDownLatch(1);
+                FutureTask<Integer> blocked = new FutureTask<>(() -> {
+                    entered.countDown();
+                    return reader.read(0, actual, 0, actual.length);
+                });
+                Thread readThread = new Thread(blocked, "host-unverified-piece-read");
+                readThread.start();
+                check("torrent reader waits for bytes to arrive instead of returning sparse zeros",
+                        entered.await(2, TimeUnit.SECONDS));
+                Thread.sleep(120);
+                check("torrent reader does not wait for a piece hash after arrival", !blocked.isDone());
+                byte[] corrupted = Arrays.copyOfRange(original, 0, 4);
+                corrupted[0] ^= 0x7f;
+                pieces.accept(output, 0, corrupted);
+                int count = blocked.get(2, TimeUnit.SECONDS);
+                check("torrent reader exposes received bytes even when their SHA-1 is wrong",
+                        count == corrupted.length && Arrays.equals(corrupted, actual)
+                                && pieces.received() == corrupted.length);
+            }
+        } finally { target.delete(); }
     }
 
     private static void metadataPeer() throws Exception {
@@ -223,33 +310,41 @@ public final class HostChecks {
     private static void webSeeds(String base, String hash, File path, byte[] video) throws Exception {
         String magnet = "magnet:?xt=urn:btih:";
         TorrentNetwork network = new TorrentNetwork(() -> false, Collections.emptyList());
-        TorrentMeta exact = network.resolve(TorrentMeta.magnet(magnet + hash + "&xs=" + base + "/exact.torrent"));
-        check("exact HTTPS descriptor resolves without trackers or DHT", TorrentMeta.hex(exact.hash).equals(hash)
-                && exact.webSeeds.equals(Collections.singletonList(base + "/seed/good/")));
+        TorrentMeta good = network.resolve(TorrentMeta.magnet(magnet + hash + "&xs=" + base + "/exact.torrent"));
+        check("exact HTTPS descriptor resolves without trackers or DHT", TorrentMeta.hex(good.hash).equals(hash)
+                && good.webSeeds.equals(Collections.singletonList(base + "/seed/good/")));
         expect("mismatched xs descriptor is not accepted as the selected magnet", IOException.class,
                () -> network.resolve(TorrentMeta.magnet(magnet + hash + "&xs=" + base + "/other.torrent")));
         String corrupt = base + "/seed/corrupt/";
-        exact = exact.withMagnet(TorrentMeta.magnet(magnet + hash + "&ws=" + corrupt));
-        TorrentMeta meta = TorrentMeta.read(exact.packed());
+        TorrentMeta meta = good.withMagnet(TorrentMeta.magnet(magnet + hash + "&ws=" + corrupt));
         TorrentMeta.Item media = meta.items.get(2);
         check("cached exact metadata preserves web seed hints, encoding and pad files", meta.webSeeds.size() == 2
                 && meta.webSeeds.get(0).equals(corrupt) && media.length == video.length && meta.items.get(1).padded
                 && TorrentWebSeed.itemUrl(meta, media, meta.webSeeds.get(1)).endsWith("/Open%20cinema/dawn.mp4"));
-        expect("bad web-seed piece bytes fail the torrent hash", IOException.class,
-               () -> TorrentWebSeed.piece(meta, corrupt, 0, () -> false));
+        byte[] badPiece = TorrentWebSeed.piece(meta, corrupt, 0, () -> false);
+        int mediaByte = (int) (media.offset % meta.pieceLength);
+        check("web seed returns correctly framed bytes without comparing their piece SHA-1",
+                badPiece.length == meta.pieceLength && badPiece[mediaByte] == (byte) (video[0] ^ 1));
         for (String mode : Arrays.asList("bad-range", "ignore-range", "encoded", "downgrade")) {
             expect("web seed rejects " + mode, IOException.class,
                    () -> TorrentWebSeed.piece(meta, base + "/seed/" + mode + "/", 1, () -> false));
         }
         TorrentTransfer.Pieces pieces = new TorrentTransfer.Pieces(path, meta, media);
         TorrentTransfer.download(meta, media, pieces, path, network, () -> false, n -> { });
-        check("web seed fallback assembles the exact selected media, including cross-file edge pieces",
-                pieces.received() == video.length && Arrays.equals(video, Files.readAllBytes(path.toPath())));
+        check("torrent transfer accepts corrupt web-seed pieces instead of verifying content hashes",
+                pieces.received() == video.length && !Arrays.equals(video, Files.readAllBytes(path.toPath())));
+
+        File goodPath = new File(path.getParentFile(), "web-seed-good.part");
+        TorrentTransfer.Pieces goodPieces = new TorrentTransfer.Pieces(goodPath, good, good.items.get(2));
+        TorrentTransfer.download(good, good.items.get(2), goodPieces, goodPath, network, () -> false, n -> { });
+        check("correct web-seed pieces still assemble the exact selected media",
+                goodPieces.received() == video.length && Arrays.equals(video, Files.readAllBytes(goodPath.toPath())));
     }
 
     public static void main(String[] args) throws Exception {
         parsers();
         mediaRanges();
+        streamServer();
         File sourceDir = new File(args[1]);
         File part = new File(args[2], "file.part");
         File tag = new File(args[2], "file.tag");
@@ -258,6 +353,7 @@ public final class HostChecks {
         byte[] audio = Files.readAllBytes(new File(sourceDir, "orbit.m4a").toPath());
         metadataPeer();
         webSeeds(base, args[3], new File(args[2], "web-seed.part"), video);
+        unverifiedTorrentPieces(new File(args[2]));
         AtomicLong total = new AtomicLong();
         OfflineTransfer.Monitor monitor = new OfflineTransfer.Monitor() {
             @Override public boolean stopped() { return false; }

@@ -8,16 +8,16 @@ import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
 
-/** Only SHA-1-verified piece bytes become readable. A seek can prioritize an unreceived piece. */
+/** Experimental unverified streaming: received piece bytes become readable immediately; seeks reprioritize missing pieces. */
 final class TorrentTransfer {
-    interface Progress { void update(long verified); }
+    interface Progress { void update(long received); }
 
     static final class Pieces {
         private final File file;
         private final TorrentMeta meta;
         private final TorrentMeta.Item item;
         private final int first, last;
-        private final BitSet verified = new BitSet();
+        private final BitSet available = new BitSet();
         private int urgent = -1;
         private long received;
         private boolean abandoned;
@@ -29,8 +29,8 @@ final class TorrentTransfer {
         }
 
         synchronized int wanted() {
-            if (urgent >= first && urgent <= last && !verified.get(urgent)) return urgent;
-            int p = verified.nextClearBit(first);
+            if (urgent >= first && urgent <= last && !available.get(urgent)) return urgent;
+            int p = available.nextClearBit(first);
             return p > last ? -1 : p;
         }
 
@@ -42,7 +42,8 @@ final class TorrentTransfer {
             output.seek(start - item.offset);
             output.write(bytes, (int) (start - pieceStart), n);
             synchronized (this) {
-                if (!verified.get(piece)) { verified.set(piece); received += n; }
+                // No SHA-1 comparison here: the experimental player intentionally accepts received bytes as-is.
+                if (!available.get(piece)) { available.set(piece); received += n; }
                 notifyAll();
             }
         }
@@ -61,20 +62,20 @@ final class TorrentTransfer {
                     if (offset >= item.length) return -1;
                     int full = (int) Math.min(count, item.length - offset);
                     long deadline = System.nanoTime() + 40_000_000_000L;
-                    // Stagefright may request a container header that crosses a piece boundary.
-                    // Fill the complete requested range (except at EOF), never sparse padding.
+                    // Media decoders may request headers across piece boundaries. Wait only for bytes
+                    // to arrive (not for SHA-1 verification), never return sparse padding.
                     for (int copied = 0; copied < full; ) {
                         long point = item.offset + offset + copied;
                         int piece = (int) (point / meta.pieceLength);
                         int n = (int) Math.min(full - copied, meta.pieceLength - point % meta.pieceLength);
                         synchronized (Pieces.this) {
-                            if (!verified.get(piece)) urgent = piece;
-                            while (!closed && !abandoned && !verified.get(piece)) {
+                            if (!available.get(piece)) urgent = piece;
+                            while (!closed && !abandoned && !available.get(piece)) {
                                 try { Pieces.this.wait(1000); }
                                 catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new IOException("Torrent read interrupted", e); }
                                 if (System.nanoTime() - deadline >= 0) throw new IOException("Waiting for a torrent seeder timed out.");
                             }
-                            if (closed || !verified.get(piece)) throw new IOException("This torrent is no longer downloading.");
+                            if (closed || !available.get(piece)) throw new IOException("This torrent is no longer downloading.");
                         }
                         synchronized (input) { input.seek(offset + copied); input.readFully(data, start + copied, n); }
                         copied += n;
@@ -138,11 +139,11 @@ final class TorrentTransfer {
             try (TorrentNetwork.Peer open = peer) {
                 for (int wanted; (wanted = pieces.wanted()) != -1; ) {
                     if (stop.stopped()) throw new IOException("Torrent cancelled.");
-                    byte[] verified;
-                    try { verified = open.piece(wanted, meta); }
+                    byte[] received;
+                    try { received = open.piece(wanted, meta); }
                     catch (IOException badPeer) { break; }
                     // A write/sync failure is local, not something retrying a different peer can fix.
-                    pieces.accept(out, wanted, verified);
+                    pieces.accept(out, wanted, received);
                     progress.update(pieces.received());
                 }
                 if (pieces.wanted() == -1) { out.getFD().sync(); return true; }

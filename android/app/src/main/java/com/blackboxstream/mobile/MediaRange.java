@@ -3,7 +3,7 @@ package com.blackboxstream.mobile;
 import java.io.IOException;
 import java.io.InputStream;
 
-/** A single bounded HTTP byte range over verified media bytes for the isolated WebView player. */
+/** A single bounded HTTP byte range over selected media bytes. */
 final class MediaRange {
     final long start, length, total;
     final boolean partial;

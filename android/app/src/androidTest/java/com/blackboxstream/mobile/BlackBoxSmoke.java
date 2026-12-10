@@ -40,6 +40,7 @@ import javax.net.ssl.SSLSocketFactory;
 import javax.net.ssl.TrustManagerFactory;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.videolan.libvlc.util.VLCVideoLayout;
 
 /** Real-device/emulator smoke, separate from the JVM tests and the distributed APK. */
 public final class BlackBoxSmoke extends Instrumentation {
@@ -1387,6 +1388,44 @@ public final class BlackBoxSmoke extends Instrumentation {
         return result.get(8, TimeUnit.SECONDS);
     }
 
+    private static VLCVideoLayout findVlcLayout(View view) {
+        if (view instanceof VLCVideoLayout) return (VLCVideoLayout) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                VLCVideoLayout found = findVlcLayout(group.getChildAt(i)); if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
+    private static org.videolan.libvlc.MediaPlayer vlcPlayer(Activity screen) {
+        try {
+            java.lang.reflect.Field field = PlayerActivity.class.getDeclaredField("vlcPlayer");
+            field.setAccessible(true);
+            return (org.videolan.libvlc.MediaPlayer) field.get(screen);
+        } catch (ReflectiveOperationException | RuntimeException ignored) { return null; }
+    }
+
+    private static boolean vlcProgressing(Activity screen, long minimumLength, long minimumPosition) {
+        org.videolan.libvlc.MediaPlayer player = vlcPlayer(screen);
+        if (player == null) return false;
+        try { return player.isPlaying() && player.getLength() > minimumLength && player.getTime() > minimumPosition; }
+        catch (RuntimeException unavailable) { return false; }
+    }
+
+    private static View findContaining(View view, String text) {
+        if (view instanceof TextView && ((TextView) view).getText().toString().contains(text)) return view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View found = findContaining(group.getChildAt(i), text);
+                if (found != null) return found;
+            }
+        }
+        return null;
+    }
+
     private static WebView findWeb(View view) {
         if (view instanceof WebView) return (WebView) view;
         if (view instanceof ViewGroup) {
@@ -1469,7 +1508,7 @@ public final class BlackBoxSmoke extends Instrumentation {
             picker = waitForMonitorWithTimeout(monitor, 10000);
             assertPass("The resolved title opens the native source picker", picker != null);
             Activity screen = picker;
-            await("The picker exposes the exact verified movie file", 20000, () -> ui(() ->
+            await("The picker exposes the exact selected movie file", 20000, () -> ui(() ->
                     find(screen.getWindow().getDecorView(), item.name + "  ·  " + Ui.bytes(item.length)) != null));
         } finally {
             Activity screen = picker;
@@ -1505,24 +1544,30 @@ public final class BlackBoxSmoke extends Instrumentation {
             screen = waitForMonitorWithTimeout(monitor, 27000);
             assertPass("The v90 magnet lookup opens the selected movie in PlayerActivity", screen != null);
             Activity movieScreen = screen;
-            WebView movie = ui(() -> findWeb(movieScreen.getWindow().getDecorView()));
-            assertPass("Torrent movies use the isolated same-origin browser player", movie != null);
-            assertPass("Movie playback keeps the native Android fallback available", ui(() -> {
-                TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android player");
-                return fallback != null && fallback.getVisibility() == View.VISIBLE;
+            assertPass("Torrent movies use the LibVLC surface and experimental warning", ui(() -> {
+                View warning = findContaining(movieScreen.getWindow().getDecorView(), "without piece-hash checks");
+                TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android fallback");
+                return findVlcLayout(movieScreen.getWindow().getDecorView()) != null && warning != null
+                        && fallback != null && fallback.getVisibility() == View.GONE;
             }));
-            await("v90 browser streams verified TCP torrent pieces before the offline copy is complete", 55000,
-                    () -> jsTrue(movie, "(()=>{const v=document.querySelector('#movie');return !!v && v.videoWidth===640"
-                            + " && v.readyState>=2 && !v.paused && v.currentTime>0.5})()") && !db.isOffline(entry));
-            assertPass("The native fallback button switches to the Android player", ui(() -> {
-                TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android player");
-                return fallback != null && fallback.performClick();
+            await("LibVLC streams torrent bytes before the offline copy is complete", 55000,
+                    () -> ui(() -> vlcProgressing(movieScreen, 13500, 500) && !db.isOffline(entry)));
+            assertPass("LibVLC failure fallback is available without replacing the broad-codec default", ui(() -> {
+                TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android fallback");
+                return fallback != null && fallback.getVisibility() == View.GONE;
             }));
-            await("the native Android fallback also plays verified torrent pieces before the offline copy is complete", 45000,
+            assertPass("The explicit Android fallback switch works", ui(() -> {
+                TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android fallback");
+                if (fallback == null) return false;
+                // Surface the optional fallback control only for this integration check.
+                fallback.setVisibility(View.VISIBLE);
+                return fallback.performClick();
+            }));
+            await("the optional Android fallback also reads arrived torrent bytes", 45000,
                     () -> ui(() -> engine.entry() != null && entry.id.equals(engine.entry().id) && engine.ready()
                             && engine.videoWidth() == 640 && engine.renderedVideo() && engine.playing()
                             && engine.position() > 500 && !db.isOffline(entry)));
-            await("Verified torrent file is committed to Offline", 45000,
+            await("Completed torrent file is committed to Offline", 45000,
                     () -> db.isOffline(entry) && db.get(entry.id).transfer == -1);
             try (InputStream original = getContext().getAssets().open("fixtures/dawn.mp4");
                  InputStream copy = new FileInputStream(db.offline(entry))) {
@@ -1533,10 +1578,8 @@ public final class BlackBoxSmoke extends Instrumentation {
             screen = null;
             cachedScreen = launch(PlayerActivity.class, entry.id);
             Activity offlineMovieScreen = cachedScreen;
-            WebView offlineMovie = ui(() -> findWeb(offlineMovieScreen.getWindow().getDecorView()));
-            await("the browser reopens the completed movie from its private offline copy", 20000,
-                    () -> jsTrue(offlineMovie, "(()=>{const v=document.querySelector('#movie');return !!v && v.videoWidth===640"
-                            + " && v.readyState>=2 && !v.paused && v.currentTime>0.1})()") && db.isOffline(entry));
+            await("LibVLC reopens the completed movie from its private offline copy", 20000,
+                    () -> ui(() -> db.isOffline(entry) && vlcProgressing(offlineMovieScreen, 13500, 100)));
             ui(() -> { offlineMovieScreen.finish(); engine.close(); return null; });
             cachedScreen = null;
             assertPass("The original v90 Library can inspect the transferred file", jsTrue(web,

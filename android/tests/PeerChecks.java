@@ -76,7 +76,7 @@ public final class PeerChecks {
         try (MediaBytes source = pieces.reader()) {
             FutureTask<Integer> reader = new FutureTask<>(() -> { entered.countDown(); return source.read(seek, actual, 0, actual.length); });
             Thread read = new Thread(reader, "test-torrent-seek"); read.start();
-            check("reads wait for verified pieces instead of returning sparse zeros", entered.await(2, TimeUnit.SECONDS) && !reader.isDone());
+            check("reads wait for bytes to arrive instead of returning sparse zeros", entered.await(2, TimeUnit.SECONDS) && !reader.isDone());
             Thread.sleep(100); // let the read queue its priority before opening the independent seed
             FutureTask<Void> transfer = new FutureTask<>(() -> {
                 TorrentTransfer.download(metainfo, media, pieces, part, network, () -> false, bytes -> {
@@ -90,13 +90,13 @@ public final class PeerChecks {
             try {
                 check("first piece reaches the progressive source", gotProgress.await(12, TimeUnit.SECONDS));
                 int n = reader.get(5, TimeUnit.SECONDS);
-                check("random seek into a torrent reads verified media before completion", n > 0 && pieces.received() < payload.length
+                check("random seek exposes received torrent media before completion", n > 0 && pieces.received() < payload.length
                         && Arrays.equals(Arrays.copyOf(actual, n), Arrays.copyOfRange(payload, (int) seek, (int) seek + n)));
             } finally { allowRemainder.countDown(); }
             transfer.get(20, TimeUnit.SECONDS);
             long boundary = metainfo.pieceLength - media.offset - 2;
             byte[] header = new byte[16];
-            check("reads fill the requested range across two verified torrent pieces", source.read(boundary, header, 0, header.length) == header.length
+            check("reads fill the requested range across two received torrent pieces", source.read(boundary, header, 0, header.length) == header.length
                     && Arrays.equals(header, Arrays.copyOfRange(payload, (int) boundary, (int) boundary + header.length)));
         }
         check("selected file with unaligned borders matches original bytes", Arrays.equals(payload, Files.readAllBytes(part.toPath()))

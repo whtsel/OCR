@@ -6,7 +6,7 @@ import java.io.InputStream;
 import java.net.URI;
 import javax.net.ssl.HttpsURLConnection;
 
-/** BEP 19 HTTPS byte ranges, verified against the same v1 hashes as TCP peer pieces. */
+/** BEP 19 HTTPS byte ranges. Experimental torrent streaming checks response framing, not piece hashes. */
 final class TorrentWebSeed {
     private TorrentWebSeed() { }
 
@@ -40,7 +40,7 @@ final class TorrentWebSeed {
             if (!f.padded) range(itemUrl(meta, f, seed), f.length, offset, count, data, filled);
             filled += count;
         }
-        if (filled != data.length || !meta.checksPiece(index, data)) throw new IOException("Web seed bytes don't match this torrent's piece hash.");
+        if (filled != data.length) throw new IOException("The web seed returned an incomplete piece.");
         return data;
     }
 
@@ -84,7 +84,7 @@ final class TorrentWebSeed {
                         continue;
                     }
                     String encoding = response.getContentEncoding();
-                    if (encoding != null && !encoding.equalsIgnoreCase("identity")) throw new IOException("Can't verify encoded web seed bytes.");
+                    if (encoding != null && !encoding.equalsIgnoreCase("identity")) throw new IOException("Encoded web-seed responses are not supported.");
                     return read.handle(response, status);
                 } finally { response.disconnect(); }
             }

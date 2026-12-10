@@ -15,10 +15,10 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.security.MessageDigest;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -121,7 +121,7 @@ final class TorrentNetwork {
         List<InetSocketAddress> peers = dht(request.hash, Math.min(until, deadline(15)));
         meta = tryMetadataPeers(request, peers, tried, until);
         if (meta != null) return meta;
-        throw new IOException("No peer supplied verified magnet metadata. Try a link with active seeders or import its .torrent file.");
+        throw new IOException("No peer supplied valid magnet metadata. Try a link with active seeders or import its .torrent file.");
     }
 
     private List<InetSocketAddress> peerHints(List<String> hints) {
@@ -626,9 +626,7 @@ final class TorrentNetwork {
                         || msg.length - 9 != Math.min(BLOCK, size - start)) throw new IOException("Unexpected torrent block");
                 if (!got.get(block)) { got.set(block); received++; System.arraycopy(msg, 9, data, start, msg.length - 9); }
             }
-            if (!meta.checksPiece(index, data)) {
-                throw new IOException("A torrent piece failed its integrity check");
-            }
+            // Experimental no-verification playback: return blocks without comparing the piece SHA-1.
             return data;
         }
 

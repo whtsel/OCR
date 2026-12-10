@@ -10,6 +10,7 @@
     <application
         android:allowBackup="false"
         android:usesCleartextTraffic="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:enableOnBackInvokedCallback="false"
         android:icon="@drawable/blackbox_icon"
         android:label="@string/app_name"

@@ -66,6 +66,11 @@ android {
     }
 }
 
+// LibVLC is the primary movie decoder for torrent media (MKV/HEVC/multitrack audio/subtitles).
+dependencies {
+    implementation 'org.videolan.android:libvlc-all:3.6.5'
+}
+
 if (musicHelper) {
     def zipapp = rootProject.file('vendor/ytdlp')
     def searchRuntime = rootProject.file('vendor/ytmusicapi-runtime.zip')
