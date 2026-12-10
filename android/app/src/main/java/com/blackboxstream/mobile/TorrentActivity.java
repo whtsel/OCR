@@ -38,7 +38,7 @@ public final class TorrentActivity extends Activity {
         pane.addView(Ui.action(this, "‹  Home", false, v -> finish()), new LinearLayout.LayoutParams(-2,-2));
         Ui.gap(pane, 19); pane.addView(Ui.kicker(this, "PEER-TO-PEER  /  BITTORRENT")); Ui.gap(pane, 5);
         pane.addView(Ui.text(this, "Open a torrent", 34, Ui.INK, Ui.DISPLAY)); Ui.gap(pane, 7);
-        pane.addView(Ui.text(this, "Paste a magnet or HTTPS .torrent link, or pick a .torrent file. Then select the exact audio or video. Only use media you have permission to download.", 15, Ui.MUTED, null));
+        pane.addView(Ui.text(this, "Paste a magnet or HTTPS .torrent link, or pick a .torrent file. Select the exact file; names and extensions may be incomplete. Only use media you have permission to download.", 15, Ui.MUTED, null));
         Ui.gap(pane, 18);
         magnet = new EditText(this); magnet.setTextColor(Ui.INK); magnet.setHintTextColor(Ui.MUTED);
         magnet.setSingleLine(true); magnet.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI);
@@ -107,16 +107,16 @@ public final class TorrentActivity extends Activity {
     private void show(TorrentMeta meta) {
         busy = false; resolve.setText("Find torrent files"); files.removeAllViews();
         int count = 0;
-        for (TorrentMeta.Item item : meta.items) if (item.playable()) count++;
-        status.setText(count == 0 ? "No supported audio or video files under 4 GiB were found."
-                : count + " media file" + (count == 1 ? "" : "s") + " · " + meta.name);
+        for (TorrentMeta.Item item : meta.items) if (item.streamable()) count++;
+        status.setText(count == 0 ? "No non-empty files under 4 GiB were available to try."
+                : count + " file candidate" + (count == 1 ? "" : "s") + " · " + meta.name);
         renderRows(meta, 40);
     }
 
     private void renderRows(TorrentMeta meta, int limit) {
         files.removeAllViews(); int shown = 0;
         for (TorrentMeta.Item item : meta.items) {
-            if (!item.playable()) continue;
+            if (!item.streamable()) continue;
             if (shown++ == limit) {
                 files.addView(Ui.action(this, "Show more files", false, v -> renderRows(meta, limit + 40))); break;
             }
@@ -126,8 +126,8 @@ public final class TorrentActivity extends Activity {
     }
 
     private void select(TorrentMeta meta, TorrentMeta.Item file) {
-        new AlertDialog.Builder(this).setTitle("Open selected file?").setMessage(file.name + "\n" + Ui.bytes(file.length)
-                + " · Verified pieces can play as they arrive. The completed file stays in Offline.")
+        new AlertDialog.Builder(this).setTitle("Try selected file?").setMessage(file.name + "\n" + Ui.bytes(file.length)
+                + " · The player checks the verified bytes. If supported, playback can start as they arrive; the completed file stays in Offline.")
                 .setNegativeButton("Cancel", null).setPositiveButton("Start", (dialog, action) -> io.execute(() -> {
                     try {
                         MediaEntry entry = TorrentJobs.save(getApplicationContext(), meta, file);

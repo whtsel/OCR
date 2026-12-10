@@ -30,7 +30,8 @@ def main():
     adb = os.environ.get('ADB', 'adb')
     with ExitStack() as cleanup:
         root = Path(cleanup.enter_context(tempfile.TemporaryDirectory(prefix='bbx-device-')))
-        live = cleanup.enter_context(seed('127.0.0.1', root, rate=36 * 1024))
+        # Exercise real playback with valid MP4 bytes but no filename extension.
+        live = cleanup.enter_context(seed('127.0.0.1', root, rate=36 * 1024, filename='BlackBox Signal at Dawn'))
         cert, key = root / 'cert.pem', root / 'key.pem'
         subprocess.run(['openssl', 'req', '-x509', '-nodes', '-days', '1', '-newkey', 'rsa:2048',
                         '-subj', '/CN=localhost', '-addext', 'subjectAltName=IP:127.0.0.1',

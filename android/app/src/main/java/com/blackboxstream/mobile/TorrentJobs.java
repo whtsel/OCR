@@ -43,7 +43,7 @@ final class TorrentJobs {
         int index = Integer.parseInt(fields[2]);
         if (index >= meta.items.size() || !TorrentMeta.hex(meta.hash).equals(fields[1])) throw new OfflineTransfer.Rejected("Invalid torrent selection.");
         TorrentMeta.Item item = meta.items.get(index);
-        if (!item.playable()) throw new OfflineTransfer.Rejected("This torrent file is not a supported media selection.");
+        if (!item.streamable()) throw new OfflineTransfer.Rejected("This torrent file is not available for media playback.");
         TorrentTransfer.Pieces pieces = new TorrentTransfer.Pieces(part, meta, item);
         // Create the path before exposing the blocking reader; its bytes are served only when verified.
         try (FileOutputStream file = new FileOutputStream(part, false)) { }
@@ -69,7 +69,7 @@ final class TorrentJobs {
         int index = Integer.parseInt(fields[2]);
         if (index >= meta.items.size() || !TorrentMeta.hex(meta.hash).equals(fields[1])) throw new IOException("Invalid torrent selection.");
         TorrentMeta.Item item = meta.items.get(index);
-        if (!item.playable()) throw new IOException("This torrent file is not a supported media selection.");
+        if (!item.streamable()) throw new IOException("This torrent file is not available for media playback.");
         return item;
     }
     static MediaBytes open(MediaEntry e) throws IOException {

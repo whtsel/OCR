@@ -1482,7 +1482,7 @@ public final class BlackBoxSmoke extends Instrumentation {
     private void verifyTorrentOnAndroid(Context app, LibraryStore db, Activity home) throws Exception {
         TorrentMeta descriptor = TorrentMeta.read(fixtureBytes("fixture_torrent"));
         assertPass("Android reads the independently generated .torrent file", descriptor.items.size() == 1
-                && descriptor.items.get(0).playable());
+                && descriptor.items.get(0).streamable());
         String magnet = new String(fixtureBytes("fixture_magnet"), StandardCharsets.US_ASCII);
         TorrentMeta resolved = new TorrentNetwork(() -> false).resolve(TorrentMeta.magnet(magnet));
         assertPass("Android retrieves exact BEP 9 metadata through a magnet", Arrays.equals(descriptor.info, resolved.info));

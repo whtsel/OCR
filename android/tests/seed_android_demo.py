@@ -45,11 +45,13 @@ class Seed(NamedTuple):
 
 
 @contextmanager
-def seed(bind, directory, rate=0):
+def seed(bind, directory, rate=0, filename='BlackBox Signal at Dawn.mp4'):
     if not any(ip_address(bind) in network for network in LOCAL):
         raise ValueError('Use an explicitly chosen private IPv4 interface, not a public / wildcard address.')
+    if not filename or Path(filename).name != filename or filename in ('.', '..'):
+        raise ValueError('The seeded media filename must be a single non-empty path component.')
     directory.mkdir(parents=True, exist_ok=True)
-    video = directory / 'BlackBox Signal at Dawn.mp4'
+    video = directory / filename
     descriptor = directory / 'BlackBox Signal at Dawn.torrent'
     if video.exists() or descriptor.exists():
         raise ValueError('Choose a fresh --directory so the fixture cannot overwrite anything.')

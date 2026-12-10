@@ -35,7 +35,7 @@ final class Cinema {
             TorrentMeta meta = TorrentMeta.read(TorrentMeta.slurp(context.getResources().openRawResource(descriptor), TorrentMeta.MAX_META));
             if (!hash.equals(TorrentMeta.hex(meta.hash)) || index >= meta.items.size() || meta.webSeeds.isEmpty()) throw new IOException("This film's torrent catalogue entry could not be verified.");
             TorrentMeta.Item item = meta.items.get(index);
-            if (!item.playable() || !fileName.equals(item.name)) throw new IOException("This torrent doesn't contain the expected film.");
+            if (!item.streamable() || !fileName.equals(item.name)) throw new IOException("This torrent doesn't contain the expected film.");
             return meta;
         }
         MediaEntry directEntry(Context context) throws IOException {

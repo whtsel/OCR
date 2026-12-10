@@ -346,7 +346,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     private void loadMovieBrowser() {
         if (!browserMode || browserPlayer == null || browserLoaded) return;
         try {
-            TorrentMeta.Item item = TorrentJobs.selectedFile(this, entry);
+            TorrentJobs.selectedFile(this, entry);
             String html;
             try (java.io.InputStream input = getAssets().open("v90-mobile/movie-player.html")) {
                 html = new String(TorrentMeta.slurp(input, 24 * 1024), StandardCharsets.UTF_8);
@@ -361,7 +361,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             art.setVisibility(View.GONE);
             stageLabel.setVisibility(View.GONE);
             stage.setKeepScreenOn(true);
-            hint.setText("Browser player · " + mimeType(item.name) + " · only verified torrent bytes are served.");
+            hint.setText("Browser player · the media type is checked from verified bytes · only verified torrent bytes are served.");
             hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
             browserPlayer.loadDataWithBaseURL("https://blackbox.invalid/player/", html, "text/html", "UTF-8", null);
         } catch (IOException | RuntimeException failed) {
@@ -483,10 +483,11 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
                 Map<String, String> invalid = mediaHeaders(); invalid.put("Content-Range", "bytes */" + total);
                 return new WebResourceResponse(mimeType(item.name), null, 416, "Range Not Satisfiable", invalid, new ByteArrayInputStream(new byte[0]));
             }
+            String mime = mediaMimeType(bytes, item.name);
             Map<String, String> headers = mediaHeaders();
             headers.put("Content-Length", Long.toString(range.length));
             if (range.partial) headers.put("Content-Range", range.contentRange());
-            WebResourceResponse result = new WebResourceResponse(mimeType(item.name), null, range.partial ? 206 : 200,
+            WebResourceResponse result = new WebResourceResponse(mime, null, range.partial ? 206 : 200,
                     range.partial ? "Partial Content" : "OK", headers, range.open(bytes));
             bytes = null; // The response stream owns the reader from this point.
             return result;
@@ -509,6 +510,18 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         Map<String, String> headers = new HashMap<>(); headers.put("Content-Length", Integer.toString(data.length));
         headers.put("Cache-Control", "no-store"); headers.put("X-Content-Type-Options", "nosniff");
         return new WebResourceResponse(mime, "UTF-8", status, reason, headers, new ByteArrayInputStream(data));
+    }
+
+    private static String mediaMimeType(MediaBytes bytes, String filename) throws IOException {
+        byte[] header = new byte[(int) Math.min(512, bytes.size())];
+        int count = 0;
+        while (count < header.length) {
+            int read = bytes.read(count, header, count, header.length - count);
+            if (read <= 0) break;
+            count += read;
+        }
+        String detected = MediaSources.sniffMimeType(header, count);
+        return "application/octet-stream".equals(detected) ? mimeType(filename) : detected;
     }
 
     private static String mimeType(String filename) {

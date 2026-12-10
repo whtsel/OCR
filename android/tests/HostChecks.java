@@ -46,6 +46,23 @@ public final class HostChecks {
         check("title from URL path", "a b".equals(MediaSources.titleFor("https://test.example/a%20b.mp4?token=2")));
         check("HLS recognized with case and query", MediaSources.hls("https://test.example/media.M3U8?sig=1"));
         check("audio inferred by URL path", MediaSources.infer(null, "https://test.example/a.AAC#live") == MediaEntry.Kind.MUSIC);
+        check("torrent media selection accepts extensionless and unfamiliar names",
+                new TorrentMeta.Item(0, "feature", 0, 100, false, null).streamable()
+                        && new TorrentMeta.Item(0, "feature.custom", 0, 100, false, null).streamable());
+        check("torrent media selection still rejects padding, empty files, and files over 4 GiB",
+                !new TorrentMeta.Item(0, "feature", 0, 100, true, null).streamable()
+                        && !new TorrentMeta.Item(0, "feature", 0, 0, false, null).streamable()
+                        && !new TorrentMeta.Item(0, "feature", 0, OfflineTransfer.LIMIT_BYTES + 1, false, null).streamable());
+        byte[] mp4Header = new byte[12]; System.arraycopy("ftyp".getBytes(StandardCharsets.US_ASCII), 0, mp4Header, 4, 4);
+        check("torrent stream MIME is identified from MP4 bytes without a filename extension",
+                "video/mp4".equals(MediaSources.sniffMimeType(mp4Header, mp4Header.length)));
+        System.arraycopy("M4A ".getBytes(StandardCharsets.US_ASCII), 0, mp4Header, 8, 4);
+        check("torrent stream MIME recognizes an audio MP4 brand", "audio/mp4".equals(MediaSources.sniffMimeType(mp4Header, mp4Header.length)));
+        byte[] webmHeader = new byte[32];
+        webmHeader[0] = 0x1a; webmHeader[1] = 0x45; webmHeader[2] = (byte) 0xdf; webmHeader[3] = (byte) 0xa3;
+        System.arraycopy("webm".getBytes(StandardCharsets.US_ASCII), 0, webmHeader, 12, 4);
+        check("torrent stream MIME recognizes WebM bytes", "video/webm".equals(MediaSources.sniffMimeType(webmHeader, webmHeader.length)));
+        check("unknown bytes retain safe generic MIME", "application/octet-stream".equals(MediaSources.sniffMimeType(new byte[] {1, 2, 3, 4}, 4)));
         expect("reject HTTP", IllegalArgumentException.class, () -> MediaSources.https("http://test.example/a.mp4"));
         expect("reject embedded login", IllegalArgumentException.class, () -> MediaSources.https("https://u:p@test.example/a.mp4"));
         expect("reject magnet as media link", IllegalArgumentException.class, () -> MediaSources.https("magnet:?xt=sample"));
@@ -197,7 +214,7 @@ public final class HostChecks {
             if (peer.isAlive()) throw new AssertionError("BEP 9 peer fixture did not finish.");
             if (peerFailure.get() != null) throw new AssertionError("BEP 9 peer fixture failed.", peerFailure.get());
             check("magnet lookup retrieves and verifies BEP 9 metadata from a peer", Arrays.equals(exactInfo, resolved.info)
-                    && resolved.items.size() == 1 && resolved.items.get(0).playable());
+                    && resolved.items.size() == 1 && resolved.items.get(0).streamable());
             check("magnet lookup reports active peer-resolution progress", phases.stream().anyMatch(s -> s.contains("peer hints"))
                     && phases.stream().anyMatch(s -> s.contains("verified manifest")));
         }

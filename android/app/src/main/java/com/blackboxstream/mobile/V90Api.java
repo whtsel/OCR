@@ -295,9 +295,9 @@ final class V90Api {
             try {
                 if (job.cancelled || closed) return;
                 TorrentMeta meta = loadManifest(link, () -> job.cancelled || closed, message -> job.message = message);
-                boolean playable = false;
-                for (TorrentMeta.Item f : meta.items) playable |= f.playable();
-                if (!playable) throw new IOException("There is no Android-playable audio or video file under 4 GiB in this torrent.");
+                boolean candidate = false;
+                for (TorrentMeta.Item f : meta.items) candidate |= f.streamable();
+                if (!candidate) throw new IOException("There are no non-empty files under 4 GiB available to try in this torrent.");
                 synchronized (V90Api.this) {
                     if (job.cancelled || closed) return;
                     job.meta = meta;
@@ -338,7 +338,7 @@ final class V90Api {
         if (job.error != null) return ok(new JSONObject().put("state", "error").put("error", job.error));
         if (job.meta == null) return ok(new JSONObject().put("state", "working").put("pct", 10).put("msg", job.message));
         JSONArray files = new JSONArray();
-        for (TorrentMeta.Item f : job.meta.items) if (f.playable() && files.length() < 1024)
+        for (TorrentMeta.Item f : job.meta.items) if (f.streamable() && files.length() < 1024)
             files.put(new JSONObject().put("idx", f.index).put("name", f.name).put("len", f.length));
         JSONObject data = new JSONObject().put("id", TorrentMeta.hex(job.meta.hash)).put("info_hash", TorrentMeta.hex(job.meta.hash))
                 .put("name", job.meta.name).put("files", files).put("job", job.id);
@@ -349,7 +349,7 @@ final class V90Api {
         Resolve job = jobs.get(jobId);
         TorrentMeta meta = job == null || job.cancelled ? null : job.meta;
         if (meta == null || !TorrentMeta.hex(meta.hash).equals(hash)) return fail(409, "The selected file doesn't match this verified source check. Open the release again.");
-        if (index < 0 || index >= meta.items.size() || !meta.items.get(index).playable()) return fail(415, "This file is not an Android media selection.");
+        if (index < 0 || index >= meta.items.size() || !meta.items.get(index).streamable()) return fail(415, "This file is not available for media playback.");
         TorrentMeta.Item file = meta.items.get(index);
         Cinema.Film film = Cinema.fromTorrent("torrent:" + hash + ":" + index);
         String name = film != null ? film.title : title.trim().isEmpty() || meta.items.size() > 1 ? file.name : MediaEntry.cleanTitle(title);

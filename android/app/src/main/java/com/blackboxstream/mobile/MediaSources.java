@@ -189,4 +189,37 @@ final class MediaSources {
                 || ((b[0] & 255) == 0x1a && (b[1] & 255) == 0x45 && (b[2] & 255) == 0xdf && (b[3] & 255) == 0xa3)
                 || ((b[0] & 255) == 255 && (b[1] & 0xe0) == 0xe0);
     }
+
+    /** A small header sniff lets the browser play torrent media even when its filename is unhelpful. */
+    static String sniffMimeType(byte[] b, int n) {
+        if (b == null || n < 4) return "application/octet-stream";
+        if (n >= 12 && b[4] == 'f' && b[5] == 't' && b[6] == 'y' && b[7] == 'p') {
+            String brand = new String(b, 8, 4, StandardCharsets.US_ASCII);
+            if (brand.startsWith("3gp")) return "video/3gpp";
+            if ("qt  ".equals(brand)) return "video/quicktime";
+            if ("M4A ".equals(brand) || "M4B ".equals(brand) || "mp4a".equals(brand)) return "audio/mp4";
+            return "video/mp4";
+        }
+        if (n >= 12 && b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F') {
+            if (b[8] == 'W' && b[9] == 'A' && b[10] == 'V' && b[11] == 'E') return "audio/wav";
+            if (b[8] == 'A' && b[9] == 'V' && b[10] == 'I' && b[11] == ' ') return "video/x-msvideo";
+        }
+        if ((b[0] & 255) == 0x1a && (b[1] & 255) == 0x45 && (b[2] & 255) == 0xdf && (b[3] & 255) == 0xa3) {
+            String header = new String(b, 0, Math.min(n, 32), StandardCharsets.ISO_8859_1).toLowerCase(Locale.ROOT);
+            return header.contains("webm") ? "video/webm" : "video/x-matroska";
+        }
+        if (n >= 3 && b[0] == 'F' && b[1] == 'L' && b[2] == 'V') return "video/x-flv";
+        if (n >= 16 && (b[0] & 255) == 0x30 && b[1] == '&' && (b[2] & 255) == 0xb2 && b[3] == 0x75
+                && (b[4] & 255) == 0x8e && b[5] == 'f' && (b[6] & 255) == 0xcf && b[7] == 0x11)
+            return "video/x-ms-asf";
+        if (b[0] == 'I' && b[1] == 'D' && b[2] == '3') return "audio/mpeg";
+        if (b[0] == 'O' && b[1] == 'g' && b[2] == 'g' && b[3] == 'S') return "audio/ogg";
+        if (b[0] == 'f' && b[1] == 'L' && b[2] == 'a' && b[3] == 'C') return "audio/flac";
+        if ((b[0] & 255) == 0 && (b[1] & 255) == 0 && (b[2] & 255) == 1 && (b[3] & 255) == 0xba) return "video/mpeg";
+        if (n >= 189 && (b[0] & 255) == 0x47 && (b[188] & 255) == 0x47
+                && (n < 377 || (b[376] & 255) == 0x47)) return "video/mp2t";
+        if (n >= 2 && (b[0] & 255) == 255 && (b[1] & 0xf6) == 0xf0) return "audio/aac";
+        if (n >= 2 && (b[0] & 255) == 255 && (b[1] & 0xe0) == 0xe0) return "audio/mpeg";
+        return "application/octet-stream";
+    }
 }

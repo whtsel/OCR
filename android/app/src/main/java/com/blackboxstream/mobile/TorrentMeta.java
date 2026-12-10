@@ -39,9 +39,9 @@ final class TorrentMeta {
         Item(int index, String name, long offset, long length, boolean padded, String seedPath) {
             this.index = index; this.name = name; this.offset = offset; this.length = length; this.padded = padded; this.seedPath = seedPath;
         }
-        boolean playable() {
-            return !padded && length > 0 && length <= OfflineTransfer.LIMIT_BYTES
-                    && name.toLowerCase(Locale.ROOT).matches(".*\\.(mp4|m4v|mkv|webm|3gp|mov|mp3|m4a|aac|flac|ogg|opus|wav|avi|mpeg|mpg|ts)$");
+        /** File-level checks required for safe torrent streaming; names are not proof of media type. */
+        boolean streamable() {
+            return !padded && length > 0 && length <= OfflineTransfer.LIMIT_BYTES;
         }
         MediaEntry.Kind kind() { return MediaSources.infer(null, "https://media.example/file" + extension()); }
         String extension() { int dot = name.lastIndexOf('.'); return dot < 0 ? "" : name.substring(dot); }
