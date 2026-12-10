@@ -1429,10 +1429,24 @@ public final class BlackBoxSmoke extends Instrumentation {
             java.lang.reflect.Field stops = PlayerActivity.class.getDeclaredField("vlcStopCount");
             java.lang.reflect.Field starts = PlayerActivity.class.getDeclaredField("vlcStartCount");
             java.lang.reflect.Field failures = PlayerActivity.class.getDeclaredField("vlcFailureCount");
-            for (java.lang.reflect.Field field : new java.lang.reflect.Field[] {trace, opens, stops, starts, failures}) field.setAccessible(true);
+            java.lang.reflect.Field releases = PlayerActivity.class.getDeclaredField("vlcReleaseCount");
+            java.lang.reflect.Field lastRelease = PlayerActivity.class.getDeclaredField("vlcLastRelease");
+            for (java.lang.reflect.Field field : new java.lang.reflect.Field[] {trace, opens, stops, starts, failures, releases, lastRelease}) {
+                field.setAccessible(true);
+            }
             return trace.get(screen) + ",opens=" + opens.getInt(screen) + ",stops=" + stops.getInt(screen)
-                    + ",starts=" + starts.getInt(screen) + ",errors=" + failures.getInt(screen);
+                    + ",starts=" + starts.getInt(screen) + ",errors=" + failures.getInt(screen)
+                    + ",releases=" + releases.getInt(screen) + ",lastRelease=" + lastRelease.get(screen);
         } catch (ReflectiveOperationException | RuntimeException unavailable) { return "trace-unavailable"; }
+    }
+
+    private static String playerStreamTrace(Activity screen) {
+        try {
+            java.lang.reflect.Field field = PlayerActivity.class.getDeclaredField("streamServer");
+            field.setAccessible(true);
+            TorrentStreamServer server = (TorrentStreamServer) field.get(screen);
+            return server == null ? "server-null" : server.diagnostics();
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { return "server-trace-unavailable"; }
     }
 
     private static String torrentPlaybackState(Activity screen, LibraryStore db, MediaEntry entry) {
@@ -1444,7 +1458,8 @@ public final class BlackBoxSmoke extends Instrumentation {
         } catch (RuntimeException unavailable) { playback = "player-state-unavailable"; }
         String failure = playerFailure(screen);
         return "LibVLC=" + playback + ", failure=" + failure + ", trace=" + playerVlcTrace(screen)
-                + ", windowFocus=" + screen.hasWindowFocus() + ", activityFinishing=" + screen.isFinishing()
+                + ", stream=" + playerStreamTrace(screen) + ", windowFocus=" + screen.hasWindowFocus()
+                + ", activityFinishing=" + screen.isFinishing()
                 + ", activityDestroyed=" + screen.isDestroyed() + ", transfer="
                 + (current == null ? "missing" : current.transfer) + ", bytes=" + TorrentJobs.received(current)
                 + ", active=" + TorrentJobs.active(current) + ", offline=" + (current != null && db.isOffline(current))

@@ -12,6 +12,7 @@ const transfer = java('TorrentTransfer.java');
 const network = java('TorrentNetwork.java');
 const webSeed = java('TorrentWebSeed.java');
 const meta = java('TorrentMeta.java');
+const streamServer = java('TorrentStreamServer.java');
 const gradle = fs.readFileSync(path.resolve(__dirname, '../app/build.gradle'), 'utf8');
 const smoke = fs.readFileSync(path.resolve(__dirname, '../app/src/androidTest/java/com/blackboxstream/mobile/BlackBoxSmoke.java'), 'utf8');
 
@@ -21,6 +22,10 @@ const smoke = fs.readFileSync(path.resolve(__dirname, '../app/src/androidTest/ja
   assert.match(player, /TorrentStreamServer\.start\(/);
   assert.match(player, /candidate\.attachViews\(vlcLayout, null, true, false\)/,
     'VLCVideoLayout must be attached through LibVLC’s layout-aware API');
+  assert.match(player, /vlcLayout\.setVisibility\(View\.VISIBLE\);[\s\S]{0,320}candidate\.attachViews/,
+    'the VLC surface must be visible before LibVLC attaches and starts its media');
+  assert.match(player, /vlcLayout\.setVisibility\(opened \? View\.VISIBLE : View\.GONE\)/,
+    'do not hide the video surface while playback is opening or buffering');
   assert.match(player, /:sub-autodetect-file/);
   assert.match(player, /:network-caching=/);
   assert.match(player, /stage\.setKeepScreenOn\(opened && !vlcCompleted && \(playingNow \|\| !vlcStarted\)\)/,
@@ -40,6 +45,10 @@ test('LibVLC starts as soon as the torrent is queued and waits for its live read
   assert.match(jobs, /TorrentTransfer\.Pieces pieces = STREAMS\.get\(current\.transfer\)/,
     'the loopback source waits for the scheduled worker to publish its reader');
   assert.match(smoke, /LibVLC attaches before the queued torrent copy completes/);
+  assert.match(smoke, /playerStreamTrace\(screen\)/,
+    'a stalled play attempt must say whether LibVLC connected to its loopback range server');
+  assert.match(streamServer, /sourceOpenCount\.incrementAndGet\(\)/);
+  assert.match(streamServer, /bytesServed\.addAndGet\(count\)/);
 });
 
 test('torrent data is exposed on arrival without piece-hash gates in either transport path', () => {

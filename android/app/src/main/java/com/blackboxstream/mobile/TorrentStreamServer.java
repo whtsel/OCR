@@ -20,6 +20,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 /** Short-lived, loopback-only HTTP byte-range bridge from LibVLC to a live torrent reader. */
 final class TorrentStreamServer implements Closeable {
@@ -32,6 +34,13 @@ final class TorrentStreamServer implements Closeable {
     private final ServerSocket listener;
     private final ExecutorService handlers = Executors.newFixedThreadPool(4);
     private final Set<Socket> clients = Collections.newSetFromMap(new ConcurrentHashMap<Socket, Boolean>());
+    private final AtomicInteger acceptedCount = new AtomicInteger();
+    private final AtomicInteger requestCount = new AtomicInteger();
+    private final AtomicInteger getCount = new AtomicInteger();
+    private final AtomicInteger headCount = new AtomicInteger();
+    private final AtomicInteger sourceOpenCount = new AtomicInteger();
+    private final AtomicLong bytesServed = new AtomicLong();
+    private volatile String lastMethod = "none", lastRange = "", lastStage = "idle", lastError = "";
     private volatile boolean closed;
     private final Thread acceptor;
 
@@ -59,6 +68,21 @@ final class TorrentStreamServer implements Closeable {
         return "http://127.0.0.1:" + listener.getLocalPort() + route;
     }
 
+    String diagnostics() {
+        return "closed=" + closed + ",accepts=" + acceptedCount.get() + ",requests=" + requestCount.get()
+                + ",get=" + getCount.get() + ",head=" + headCount.get() + ",sourceOpens=" + sourceOpenCount.get()
+                + ",sent=" + bytesServed.get() + ",last=" + lastMethod + "/" + lastStage
+                + (lastRange.isEmpty() ? "" : ",range=" + lastRange)
+                + (lastError.isEmpty() ? "" : ",error=" + lastError);
+    }
+
+    private static String brief(Throwable error) {
+        String text = error.getMessage();
+        if (text == null || text.trim().isEmpty()) text = error.getClass().getSimpleName();
+        text = text.replace('\n', ' ').replace('\r', ' ');
+        return text.length() > 120 ? text.substring(0, 120) : text;
+    }
+
     private void accept() {
         while (!closed) {
             Socket client = null;
@@ -66,6 +90,8 @@ final class TorrentStreamServer implements Closeable {
                 client = listener.accept();
                 client.setSoTimeout(15000);
                 clients.add(client);
+                acceptedCount.incrementAndGet();
+                lastStage = "accepted";
                 final Socket accepted = client;
                 handlers.execute(() -> handle(accepted));
             } catch (IOException | RuntimeException failed) {
@@ -81,8 +107,14 @@ final class TorrentStreamServer implements Closeable {
              BufferedOutputStream output = new BufferedOutputStream(connection.getOutputStream())) {
             String first = line(input);
             if (first == null) return;
+            requestCount.incrementAndGet();
             String[] request = first.split(" ", 3);
+            lastMethod = request.length == 0 ? "?" : request[0];
+            if ("GET".equals(lastMethod)) getCount.incrementAndGet();
+            else if ("HEAD".equals(lastMethod)) headCount.incrementAndGet();
+            lastStage = "request";
             if (request.length != 3 || !(request[2].equals("HTTP/1.0") || request[2].equals("HTTP/1.1"))) {
+                lastStage = "bad-request";
                 reply(output, 400, "Bad Request", "text/plain", 0, null, null);
                 return;
             }
@@ -106,21 +138,26 @@ final class TorrentStreamServer implements Closeable {
             }
             String method = request[0];
             if (!method.equals("GET") && !method.equals("HEAD")) {
+                lastStage = "reject-method";
                 reply(output, 405, "Method Not Allowed", "text/plain", 0, null, null);
                 return;
             }
             if (!request[1].equals(route)) {
+                lastStage = "reject-route";
                 reply(output, 404, "Not Found", "text/plain", 0, null, null);
                 return;
             }
             String rangeHeader = headers.get("range");
+            lastRange = rangeHeader == null ? "" : rangeHeader;
             if ("!".equals(rangeHeader)) rangeHeader = "bytes=invalid";
             MediaRange range = MediaRange.parse(rangeHeader, size);
             if (range == null) {
+                lastStage = "reject-range";
                 reply(output, 416, "Range Not Satisfiable", mime, 0, "bytes */" + size, null);
                 return;
             }
             if (method.equals("HEAD")) {
+                lastStage = "head-response";
                 reply(output, range.partial ? 206 : 200, range.partial ? "Partial Content" : "OK",
                         mime, range.length, range.partial ? range.contentRange() : null, null);
                 return;
@@ -129,21 +166,31 @@ final class TorrentStreamServer implements Closeable {
             MediaBytes bytes = null;
             boolean responseStarted = false;
             try {
+                sourceOpenCount.incrementAndGet();
+                lastStage = "source-open";
                 bytes = source.open();
                 if (bytes == null || bytes.size() != size) throw new IOException("The selected torrent stream is no longer available.");
+                lastStage = "source-ready";
                 reply(output, range.partial ? 206 : 200, range.partial ? "Partial Content" : "OK",
                         mime, range.length, range.partial ? range.contentRange() : null, null);
                 responseStarted = true;
+                lastStage = "streaming";
                 InputStream body = range.open(bytes);
                 bytes = null; // The bounded stream now owns this reader.
                 try (InputStream stream = body) {
                     byte[] buffer = new byte[32 * 1024];
                     for (int count; (count = stream.read(buffer)) != -1; ) {
-                        if (count > 0) output.write(buffer, 0, count);
+                        if (count > 0) {
+                            output.write(buffer, 0, count);
+                            bytesServed.addAndGet(count);
+                        }
                     }
                     output.flush();
+                    lastStage = "complete";
                 }
             } catch (IOException | RuntimeException unavailable) {
+                lastError = brief(unavailable);
+                lastStage = responseStarted ? "stream-error" : "source-error";
                 if (!responseStarted) {
                     try { reply(output, 503, "Service Unavailable", "text/plain", 0, null, "Retry-After: 1"); }
                     catch (IOException ignored) { }
@@ -152,8 +199,10 @@ final class TorrentStreamServer implements Closeable {
             } finally {
                 if (bytes != null) try { bytes.close(); } catch (IOException ignored) { }
             }
-        } catch (IOException ignored) {
-            // VLC may close a range while seeking; that is a normal cancellation.
+        } catch (IOException failed) {
+            // VLC may close a range while seeking; retain the detail only for the smoke diagnostic.
+            lastError = brief(failed);
+            lastStage = "socket-error";
         } finally {
             clients.remove(socket);
         }

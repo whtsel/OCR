@@ -185,6 +185,10 @@ public final class HostChecks {
                 check("LibVLC receives only the selected range bytes",
                         Arrays.equals(Arrays.copyOfRange(data, 2, 9), TorrentMeta.slurp(range.getInputStream(), 100)));
             } finally { range.disconnect(); }
+            String rangeTrace = server.diagnostics();
+            check("LibVLC loopback diagnostics count the HTTP range and served bytes",
+                    rangeTrace.contains("requests=1") && rangeTrace.contains("sourceOpens=1")
+                            && rangeTrace.contains("sent=7") && rangeTrace.contains("last=GET/complete"));
 
             HttpURLConnection head = (HttpURLConnection) stream.openConnection();
             head.setRequestMethod("HEAD");

@@ -45,8 +45,8 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     private boolean vlcStarted, vlcCompleted, vlcResumeApplied;
     private long vlcLastPersist, vlcResumeMs;
     private String vlcFailure = "";
-    private volatile String vlcTrace = "created";
-    private volatile int vlcOpenCount, vlcStopCount, vlcStartCount, vlcFailureCount;
+    private volatile String vlcTrace = "created", vlcLastRelease = "none";
+    private volatile int vlcOpenCount, vlcStopCount, vlcStartCount, vlcFailureCount, vlcReleaseCount;
     private FrameLayout stage;
     private SurfaceView video;
     private SurfaceHolder surface;
@@ -134,10 +134,10 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
 
     @Override protected void onStop() {
         main.removeCallbacks(poll);
-        vlcStopCount++;
-        vlcTrace = "onStop";
         if (vlcMode) {
             persistVlcPosition(false);
+            vlcStopCount++;
+            vlcTrace = "onStop";
             releaseVlc();
             stage.setKeepScreenOn(false);
         }
@@ -365,7 +365,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     private void openVlc() {
         if (!vlcMode || vlcPlayer != null || !vlcFailure.isEmpty() || isFinishing()) return;
         vlcOpenCount++;
-        vlcTrace = "openVlc";
+        vlcTrace = "openVlc#" + vlcOpenCount;
         try {
             TorrentMeta.Item item = TorrentJobs.selectedFile(this, entry);
             vlcResumeMs = Math.max(0, entry.positionMs);
@@ -408,6 +408,9 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
                 }
                 main.post(() -> { if (vlcMode) refreshVlcUi(); });
             });
+            // VLCVideoLayout owns the video SurfaceView; a GONE layout has no active surface,
+            // which can leave VLC's asynchronous HTTP open stalled before it requests the stream.
+            vlcLayout.setVisibility(View.VISIBLE);
             candidate.attachViews(vlcLayout, null, true, false);
             Media media = new Media(vlc, Uri.parse(streamServer.url()));
             media.setHWDecoderEnabled(true, false);
@@ -441,7 +444,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         catch (RuntimeException ignored) { }
         boolean opened = vlcPlayer != null;
         boolean picture = opened && vlcStarted && vlcFailure.isEmpty();
-        if (vlcLayout != null) vlcLayout.setVisibility(picture ? View.VISIBLE : View.GONE);
+        if (vlcLayout != null) vlcLayout.setVisibility(opened ? View.VISIBLE : View.GONE);
         art.setVisibility(picture ? View.GONE : View.VISIBLE);
         // Keep the display awake while VLC is buffering too; a screen timeout must not
         // tear down the loopback server before the first torrent pieces can be decoded.
@@ -539,6 +542,15 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
 
     private void releaseVlc() {
         org.videolan.libvlc.MediaPlayer player = vlcPlayer;
+        if (player != null || vlc != null || streamServer != null) {
+            vlcReleaseCount++;
+            vlcLastRelease = player == null ? "noPlayer" : "player";
+            if (player != null) {
+                try { vlcLastRelease += ":playing=" + player.isPlaying() + ",time=" + player.getTime(); }
+                catch (RuntimeException unavailable) { vlcLastRelease += ":stateUnavailable"; }
+            }
+            vlcTrace = "release:" + vlcLastRelease;
+        }
         vlcPlayer = null;
         if (player != null) {
             try { player.setEventListener(null); } catch (RuntimeException ignored) { }
