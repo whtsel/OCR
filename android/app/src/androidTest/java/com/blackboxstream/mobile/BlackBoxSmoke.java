@@ -1443,7 +1443,8 @@ public final class BlackBoxSmoke extends Instrumentation {
             if (ui(() -> {
                 MediaEntry current = db.get(entry.id);
                 if (current == null) throw new AssertionError("Torrent library entry disappeared.");
-                if (current.transferError != null) throw new AssertionError("Torrent transfer failed: " + current.transferError);
+                if (current.transferError != null) throw new AssertionError("Torrent transfer failed: " + current.transferError
+                        + " (" + torrentPlaybackState(screen, db, current) + ").");
                 String failure = playerFailure(screen);
                 if (!failure.isEmpty()) throw new AssertionError("LibVLC reported a playback failure: " + failure);
                 if (db.isOffline(current)) throw new AssertionError("Torrent completed before progressive playback started ("
