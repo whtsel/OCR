@@ -183,7 +183,7 @@ public final class PlaybackService extends Service {
         if ((next.torrent() || next.lan()) && !store.isOffline(next)) {
             documents.execute(() -> {
                 MediaBytes bytes = null;
-                try { bytes = next.torrent() ? TorrentJobs.open(next) : LanSessions.open(next); }
+                try { bytes = next.torrent() ? TorrentJobs.open(store, next) : LanSessions.open(next); }
                 catch (IOException | RuntimeException ignored) { }
                 final MediaBytes prepared = bytes;
                 main.post(() -> {

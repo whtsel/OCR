@@ -7,6 +7,7 @@ const root = path.resolve(__dirname, '../app/src/main');
 const java = (name) => fs.readFileSync(path.join(root, 'java/com/blackboxstream/mobile', name), 'utf8');
 const player = java('PlayerActivity.java');
 const jobs = java('TorrentJobs.java');
+const service = java('PlaybackService.java');
 const transfer = java('TorrentTransfer.java');
 const network = java('TorrentNetwork.java');
 const webSeed = java('TorrentWebSeed.java');
@@ -30,6 +31,8 @@ test('LibVLC starts as soon as the torrent is queued and waits for its live read
   assert.match(player, /entry\.transfer >= 0 \|\| store\.isOffline\(entry\)/,
     'do not delay LibVLC setup until after the transfer worker has received its first piece');
   assert.match(player, /TorrentJobs\.open\(store, current\)/);
+  assert.match(service, /TorrentJobs\.open\(store, next\)/,
+    'the Android fallback uses the same wait-for-reader behavior as LibVLC');
   assert.match(jobs, /long deadline = System\.nanoTime\(\) \+ 45_000_000_000L/);
   assert.match(jobs, /TorrentTransfer\.Pieces pieces = STREAMS\.get\(current\.transfer\)/,
     'the loopback source waits for the scheduled worker to publish its reader');
