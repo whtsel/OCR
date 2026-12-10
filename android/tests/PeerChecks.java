@@ -46,6 +46,10 @@ public final class PeerChecks {
         TorrentMeta dht = new TorrentNetwork(() -> false, Collections.singletonList(args[5]))
                 .resolve(TorrentMeta.magnet("magnet:?xt=urn:btih:" + hex));
         check("trackerless magnet resolves via a BEP 5 lookup", Arrays.equals(metainfo.info, dht.info));
+        List<java.net.InetSocketAddress> warmed = network.checkPeers(metainfo);
+        check("background peer lookup caches only responsive swarm peers", !warmed.isEmpty());
+        check("the playback worker can use background peers without a second lookup",
+                new TorrentNetwork(() -> false, Collections.emptyList()).discover(metainfo).equals(warmed));
         refused("v2-only magnet fails explicitly", () -> TorrentMeta.magnet("magnet:?xt=urn:btmh:1220ff"));
         refused("tampered peer metadata is rejected", () -> {
             byte[] changed = magnet.info.clone(); changed[changed.length / 2] ^= 1;

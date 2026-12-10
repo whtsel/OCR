@@ -23,7 +23,7 @@ final class TorrentJobs {
         return save(context, meta, file, file.name);
     }
 
-    static synchronized MediaEntry save(Context context, TorrentMeta meta, TorrentMeta.Item file, String title) throws IOException {
+    static synchronized void cacheDescriptor(Context context, TorrentMeta meta) throws IOException {
         String hex = TorrentMeta.hex(meta.hash);
         File path = descriptor(context, hex);
         File temp = new File(path.getParentFile(), hex + ".part");
@@ -31,6 +31,11 @@ final class TorrentJobs {
             try (FileOutputStream out = new FileOutputStream(temp)) { out.write(meta.packed()); out.getFD().sync(); }
             if (!temp.renameTo(path)) throw new IOException("Could not keep the verified torrent metadata.");
         } finally { temp.delete(); }
+    }
+
+    static synchronized MediaEntry save(Context context, TorrentMeta meta, TorrentMeta.Item file, String title) throws IOException {
+        cacheDescriptor(context, meta);
+        String hex = TorrentMeta.hex(meta.hash);
         return new MediaEntry(title, file.kind(), PREFIX + hex + ":" + file.index);
     }
 

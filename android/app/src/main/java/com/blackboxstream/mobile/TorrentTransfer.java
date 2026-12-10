@@ -96,7 +96,10 @@ final class TorrentTransfer {
             out.setLength(item.length);
             // Seeded catalogues do not have to wait for discovery on dead trackers.
             if (consumeWeb(meta, pieces, out, stop, progress)) return;
-            List<InetSocketAddress> peers = network.discover(meta);
+            List<InetSocketAddress> warm = network.warmed(meta);
+            if (!warm.isEmpty() && consume(meta, pieces, out, network, stop, progress, warm)) return;
+            List<InetSocketAddress> peers = warm.isEmpty() ? network.discover(meta) : network.discoverFresh(meta);
+            if (!warm.isEmpty()) peers.removeAll(warm);
             if (consume(meta, pieces, out, network, stop, progress, peers)) return;
             List<InetSocketAddress> others = new ArrayList<>(network.fallback(meta));
             // One reconnect is useful if the tracker initially returned temporarily choked peers.

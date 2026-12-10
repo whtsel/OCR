@@ -10,7 +10,9 @@ import java.net.URI;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONArray;
@@ -20,6 +22,7 @@ import org.json.JSONObject;
 /** Implements the desktop catalogue, title/source and manifest routes against Android storage and jobs. */
 final class V90Api {
     static final long EXPIRES_AT = 1806537600000L; // Matches the original v90 release policy (UTC).
+    private static final long PEER_CHECK_RETRY_NANOS = 45_000_000_000L;
     private final Context app;
     private final LibraryStore db;
     private final SharedPreferences prefs;
@@ -27,6 +30,9 @@ final class V90Api {
     private final PreparedMusic music;
     private final boolean musicPlaybackEnabled;
     private final ExecutorService resolver = Executors.newFixedThreadPool(2);
+    private final ExecutorService backgroundPeerChecks = Executors.newFixedThreadPool(4);
+    private final Set<String> peerChecksRunning = ConcurrentHashMap.newKeySet();
+    private final Map<String, Long> peerChecksStarted = new ConcurrentHashMap<>();
     private final Map<String, Resolve> jobs = new LinkedHashMap<>();
     private volatile String key;
     private volatile boolean closed;
@@ -68,6 +74,7 @@ final class V90Api {
         closed = true;
         synchronized (this) { for (Resolve job : jobs.values()) job.cancelled = true; jobs.clear(); }
         resolver.shutdownNow();
+        backgroundPeerChecks.shutdownNow();
         if (music != null) music.close();
     }
 
@@ -278,7 +285,47 @@ final class V90Api {
         } else note = "Matching sources from your Library.";
         JSONArray sources = new JSONArray();
         for (JSONObject source : distinct.values()) sources.put(source);
+        schedulePeerChecks(sources);
         return ok(new JSONObject().put("sources", sources).put("note", note).put("providers", providers).put("index", index).put("indexStatus", indexStatus));
+    }
+
+    /** Warm metadata and tracker peers for every source returned for this title, without delaying the UI. */
+    private void schedulePeerChecks(JSONArray sources) {
+        for (int i = 0; i < sources.length(); i++) {
+            JSONObject source = sources.optJSONObject(i);
+            if (source != null) schedulePeerCheck(source.optString("magnet", ""));
+        }
+    }
+
+    private void schedulePeerCheck(String link) {
+        if (closed || link == null || link.length() > 12000) return;
+        final String key;
+        try {
+            if (link.regionMatches(true, 0, "magnet:?", 0, 8)) key = "btih:" + TorrentMeta.hex(TorrentMeta.magnet(link).hash);
+            else if (MediaSources.torrentDescriptor(link)) key = "url:" + link;
+            else return;
+        } catch (IOException | IllegalArgumentException invalid) { return; }
+        long now = System.nanoTime();
+        Long last = peerChecksStarted.get(key);
+        if (last != null && now - last < PEER_CHECK_RETRY_NANOS || !peerChecksRunning.add(key)) return;
+        peerChecksStarted.put(key, now);
+        try {
+            backgroundPeerChecks.execute(() -> {
+                try {
+                    if (closed) return;
+                    TorrentMeta meta = loadManifest(link, () -> closed, message -> { }, true);
+                    if (closed) return;
+                    // Persist the exact hash-matched manifest before tracker discovery so a tap can use it immediately.
+                    TorrentJobs.cacheDescriptor(app, meta);
+                    new TorrentNetwork(() -> closed).checkPeers(meta);
+                } catch (IOException | RuntimeException ignored) {
+                    // A background miss never blocks or marks the source unavailable; the tap can still retry it.
+                } finally { peerChecksRunning.remove(key); }
+            });
+        } catch (RuntimeException shuttingDown) {
+            peerChecksRunning.remove(key);
+            peerChecksStarted.remove(key, now);
+        }
     }
 
     private synchronized Reply resolve(String source, MediaEntry.Kind kind) throws JSONException {
@@ -308,6 +355,11 @@ final class V90Api {
     }
 
     private TorrentMeta loadManifest(String link, TorrentNetwork.Stop stopped, java.util.function.Consumer<String> progress) throws IOException {
+        return loadManifest(link, stopped, progress, false);
+    }
+
+    private TorrentMeta loadManifest(String link, TorrentNetwork.Stop stopped, java.util.function.Consumer<String> progress,
+                                     boolean rememberMetadataPeers) throws IOException {
         if (MediaSources.torrentDescriptor(link)) {
             progress.accept("Downloading and verifying the HTTPS torrent descriptor…");
             return TorrentMeta.read(TorrentWebSeed.descriptor(link));
@@ -325,7 +377,7 @@ final class V90Api {
             try { return TorrentMeta.read(TorrentMeta.slurp(new FileInputStream(cache), TorrentMeta.MAX_META)).withMagnet(magnet); }
             catch (IOException invalid) { /* Fetch verified metadata again. */ }
         }
-        return new TorrentNetwork(stopped, progress).resolve(magnet);
+        return new TorrentNetwork(stopped, progress, rememberMetadataPeers).resolve(magnet);
     }
 
     private synchronized Reply status(String path, boolean get) throws JSONException {
@@ -348,7 +400,7 @@ final class V90Api {
     private synchronized Reply select(String hash, int index, String jobId, String title) throws JSONException, IOException {
         Resolve job = jobs.get(jobId);
         TorrentMeta meta = job == null || job.cancelled ? null : job.meta;
-        if (meta == null || !TorrentMeta.hex(meta.hash).equals(hash)) return fail(409, "The selected file doesn't match this verified source check. Open the release again.");
+        if (meta == null || !TorrentMeta.hex(meta.hash).equals(hash)) return fail(409, "Source details have expired. Open the release again.");
         if (index < 0 || index >= meta.items.size() || !meta.items.get(index).streamable()) return fail(415, "This file is not available for media playback.");
         TorrentMeta.Item file = meta.items.get(index);
         Cinema.Film film = Cinema.fromTorrent("torrent:" + hash + ":" + index);
@@ -359,7 +411,7 @@ final class V90Api {
             db.save(entry, true);
         }
         ensureQueued(entry);
-        return new Reply(202, new JSONObject().put("id", entry.id).put("manifest_verified", true));
+        return new Reply(202, new JSONObject().put("id", entry.id));
     }
 
     synchronized void ensureQueued(MediaEntry entry) throws IOException {

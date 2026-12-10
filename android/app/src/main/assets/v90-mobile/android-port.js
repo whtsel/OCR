@@ -70,7 +70,8 @@
     return bestVideo || bestMedia || bestFile;
   }
 
-  // Bind every chooser to the specific manifest job from the chosen source, not a recent torrent.
+  // A tap opens that exact release. Background peer discovery warms all title links in advance;
+  // if one tap is still resolving, tapping another replaces it instead of being blocked.
   openTorrent = async function (source, title, options = {}) {
     const link = String(source || '').trim();
     const name = title || titleOf(state.movie || {}) || 'Selected release';
@@ -78,85 +79,95 @@
       toast('Paste a magnet or HTTPS link, or pick a local .torrent file.');
       return;
     }
-    if (state.resolveId) return toast('Cancel the current source check first.');
+    const requestId = (state.sourceRequestId || 0) + 1;
+    state.sourceRequestId = requestId;
+    const previousCancel = state.findingCancel;
+    if (previousCancel) await previousCancel();
+    if (state.sourceRequestId !== requestId) return;
+    state.resolveId = null;
+    state.findingCancel = null;
     try {
       if (/^https:\/\//i.test(link) && !/\.torrent$/i.test(new URL(link).pathname)) {
         const download = options.mode === 'download' || options.saveCopy === true;
         const result = await read('/api/mobile/direct', {url: link, title: title || undefined, kind: options.kind, download});
+        if (state.sourceRequestId !== requestId) return;
         node('settingsWrap').hidden = true;
         if (download) toast(result.offline ? 'Already downloaded.' : 'Download queued in Library.');
         else bbxAndroidOpen('play', result.id);
         return;
       }
-    } catch (error) { toast(error.message); return; }
+    } catch (error) { if (state.sourceRequestId === requestId) toast(error.message); return; }
     let job, cancelled = false;
-    const started = Date.now();
-    state.resolveId = 'starting';
-    state.findingCancel = async () => {
+    const cancelThis = async () => {
       cancelled = true;
       if (job) await read(`/api/content-job/${job}/cancel`, {}).catch(() => {});
     };
-    showFinding(`Checking complete manifest for ${name.slice(0, 72)}…`);
+    state.resolveId = 'starting';
+    state.findingCancel = cancelThis;
+    toast('Opening selected source…');
     try {
       ({job} = await read('/api/content-resolve', {uri: link, kind: options.kind}));
-      if (cancelled) { await state.findingCancel(); return; }
+      if (cancelled || state.sourceRequestId !== requestId) { await cancelThis(); return; }
       state.resolveId = job;
       const until = Date.now() + 130000;
-      while (!cancelled && Date.now() < until) {
+      while (!cancelled && state.sourceRequestId === requestId && Date.now() < until) {
         const reply = await read(`/api/content-job/${job}`);
-        if (cancelled || reply.state === 'cancelled') return;
+        if (cancelled || state.sourceRequestId !== requestId || reply.state === 'cancelled') return;
         if (reply.state === 'error') throw new Error(reply.error);
         if (reply.state === 'done') {
           const manifest = reply.result;
           if (manifest?.job !== job || manifest.id !== manifest.info_hash || !manifest.files?.length)
-            throw new Error('The exact source did not return a verified file list.');
+            throw new Error('Could not load the files for this source.');
           const selected = pcFastVideoV90(manifest);
           if (!selected) {
-            hideFinding();
             toast('This link did not give a playable file. Try another source.');
             return;
           }
           node('settingsWrap').hidden = true;
-          hideFinding();
           // The desktop fast path selects this same file itself. Disable the chooser's single-file
           // shortcut so Android opens it only once, through the exact native hash/index endpoint.
           showPlayer(manifest, name, {...options, autoStartSingle: false});
           const row = document.querySelector(`#fileList .file[data-idx="${selected.idx}"]`);
           await selectAndPlayFile(manifest, selected.idx, name, row || null, true,
-            options.mode === 'download' || options.saveCopy === true);
+            options.mode === 'download' || options.saveCopy === true, requestId);
           return;
         }
-        findingText(`${reply.msg || 'Waiting for the selected source…'} · ${Math.floor((Date.now() - started) / 1000)}s`);
-        await new Promise(resolve => setTimeout(resolve, 600));
+        await new Promise(resolve => setTimeout(resolve, 200));
       }
-      if (!cancelled) {
-        await state.findingCancel();
-        toast('No peers answered for this manifest in time. Try another authorized release.');
+      if (!cancelled && state.sourceRequestId === requestId) {
+        await cancelThis();
+        toast('This source is taking too long to open. You can choose another link and retry.');
       }
-    } catch (error) { if (!cancelled) toast(`Source check stopped: ${error.message}`); }
-    finally { state.resolveId = null; state.findingCancel = null; hideFinding(); }
+    } catch (error) { if (!cancelled && state.sourceRequestId === requestId) toast(`Could not open this source: ${error.message}`); }
+    finally {
+      if (state.sourceRequestId === requestId) {
+        state.resolveId = null; state.findingCancel = null;
+      }
+    }
   };
 
   // Let the original v90 chooser render file rows. The Windows byte reader is replaced with
   // the actual Android torrent job and MediaDataSource for exactly the selected info hash/index.
-  selectAndPlayFile = async function (torrent, index, title, control, _unsafe, downloadOnly) {
+  selectAndPlayFile = async function (torrent, index, title, control, _unsafe, downloadOnly, requestId) {
     const choice = torrent.files?.find(file => file.idx === index);
-    if (!choice) return toast('This exact file is not in the verified descriptor.');
-    if (control?.disabled) return;
+    if (!choice) return toast('This file is not available in the selected source.');
+    if (control?.disabled || requestId != null && requestId !== state.sourceRequestId) return;
     const message = node('playerMsg');
     if (control) control.disabled = true;
     message.classList.add('on'); message.textContent = `Preparing ${choice.name}…`;
     try {
       const result = await read(`/api/torrent/${encodeURIComponent(torrent.id)}/select/${index}`, {title, job: torrent.job});
-      if (!result.manifest_verified || !result.id) throw new Error('The Android engine did not accept that file.');
+      if (requestId != null && requestId !== state.sourceRequestId) return;
+      if (!result.id) throw new Error('The Android engine could not open this file.');
       if (state.torrent === torrent && !player().hidden) {
         player().hidden = true; state.playerFrom = null;
         if (downloadOnly) toast('This exact file is queued in Library.');
         else bbxAndroidOpen('play', result.id);
       }
       if (state.view === 'library') refreshLibrary();
-    } catch (error) { message.textContent = error.message; toast(error.message); }
-    finally { if (control) control.disabled = false; }
+    } catch (error) {
+      if (requestId == null || requestId === state.sourceRequestId) { message.textContent = error.message; toast(error.message); }
+    } finally { if (control) control.disabled = false; }
   };
   const chooser = showPlayer;
   showPlayer = function (torrent, title, options = {}) {
@@ -165,7 +176,7 @@
     pane.classList.add('android-file-chooser');
     const message = node('playerMsg');
     message.classList.add('on');
-    message.textContent = 'Manifest verified. Opening the PC v90-selected video; Android plays hash-verified pieces as they arrive.';
+    message.textContent = 'Opening the PC v90-selected media. Playback starts as soon as the first playable bytes arrive.';
     node('playerMode').textContent = 'Android player · exact torrent file';
   };
 
