@@ -45,6 +45,8 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     private boolean vlcStarted, vlcCompleted, vlcResumeApplied;
     private long vlcLastPersist, vlcResumeMs;
     private String vlcFailure = "";
+    private volatile String vlcTrace = "created";
+    private volatile int vlcOpenCount, vlcStopCount, vlcStartCount, vlcFailureCount;
     private FrameLayout stage;
     private SurfaceView video;
     private SurfaceHolder surface;
@@ -117,6 +119,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
 
     @Override protected void onStart() {
         super.onStart();
+        vlcTrace = "onStart";
         if (entry == null) return;
         bound = bindService(new Intent(this, PlaybackService.class), connection, Context.BIND_AUTO_CREATE);
         if (vlcMode) updateVlc();
@@ -131,6 +134,8 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
 
     @Override protected void onStop() {
         main.removeCallbacks(poll);
+        vlcStopCount++;
+        vlcTrace = "onStop";
         if (vlcMode) {
             persistVlcPosition(false);
             releaseVlc();
@@ -359,6 +364,8 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
 
     private void openVlc() {
         if (!vlcMode || vlcPlayer != null || !vlcFailure.isEmpty() || isFinishing()) return;
+        vlcOpenCount++;
+        vlcTrace = "openVlc";
         try {
             TorrentMeta.Item item = TorrentJobs.selectedFile(this, entry);
             vlcResumeMs = Math.max(0, entry.positionMs);
@@ -379,12 +386,16 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             candidate.setEventListener(event -> {
                 if (candidate != vlcPlayer) return;
                 if (event.type == org.videolan.libvlc.MediaPlayer.Event.Playing) {
+                    vlcStartCount++;
+                    vlcTrace = "Playing";
                     vlcStarted = true;
                     if (!vlcResumeApplied && vlcResumeMs > 0) {
                         vlcResumeApplied = true;
                         candidate.setTime(vlcResumeMs);
                     }
                 } else if (event.type == org.videolan.libvlc.MediaPlayer.Event.EncounteredError) {
+                    vlcFailureCount++;
+                    vlcTrace = "EncounteredError";
                     main.post(() -> {
                         if (candidate != vlcPlayer) return;
                         releaseVlc();
@@ -412,6 +423,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             candidate.play();
             refreshVlcUi();
         } catch (IOException | RuntimeException | LinkageError failed) {
+            vlcTrace = "openFailure";
             String reason = failed.getMessage() == null
                     ? "LibVLC could not start. Try the Android fallback or check this file."
                     : "LibVLC: " + failed.getMessage();
@@ -469,12 +481,14 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
     }
 
     private void showVlcFailure(String reason) {
+        vlcTrace = "failure";
         vlcFailure = reason == null || reason.trim().isEmpty() ? "LibVLC could not open this torrent stream." : reason;
         refreshVlcUi();
     }
 
     private void tryAndroidFallback() {
         if (!vlcMode) return;
+        vlcTrace = "fallback";
         persistVlcPosition(false);
         releaseVlc();
         vlcMode = false;

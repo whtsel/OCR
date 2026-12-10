@@ -1422,6 +1422,19 @@ public final class BlackBoxSmoke extends Instrumentation {
         } catch (ReflectiveOperationException | RuntimeException unavailable) { return "failure-state-unavailable"; }
     }
 
+    private static String playerVlcTrace(Activity screen) {
+        try {
+            java.lang.reflect.Field trace = PlayerActivity.class.getDeclaredField("vlcTrace");
+            java.lang.reflect.Field opens = PlayerActivity.class.getDeclaredField("vlcOpenCount");
+            java.lang.reflect.Field stops = PlayerActivity.class.getDeclaredField("vlcStopCount");
+            java.lang.reflect.Field starts = PlayerActivity.class.getDeclaredField("vlcStartCount");
+            java.lang.reflect.Field failures = PlayerActivity.class.getDeclaredField("vlcFailureCount");
+            for (java.lang.reflect.Field field : new java.lang.reflect.Field[] {trace, opens, stops, starts, failures}) field.setAccessible(true);
+            return trace.get(screen) + ",opens=" + opens.getInt(screen) + ",stops=" + stops.getInt(screen)
+                    + ",starts=" + starts.getInt(screen) + ",errors=" + failures.getInt(screen);
+        } catch (ReflectiveOperationException | RuntimeException unavailable) { return "trace-unavailable"; }
+    }
+
     private static String torrentPlaybackState(Activity screen, LibraryStore db, MediaEntry entry) {
         MediaEntry current = db.get(entry.id);
         org.videolan.libvlc.MediaPlayer player = vlcPlayer(screen);
@@ -1430,8 +1443,9 @@ public final class BlackBoxSmoke extends Instrumentation {
             playback = "playing=" + player.isPlaying() + ",time=" + player.getTime() + ",length=" + player.getLength();
         } catch (RuntimeException unavailable) { playback = "player-state-unavailable"; }
         String failure = playerFailure(screen);
-        return "LibVLC=" + playback + ", failure=" + failure + ", windowFocus=" + screen.hasWindowFocus()
-                + ", activityFinishing=" + screen.isFinishing() + ", activityDestroyed=" + screen.isDestroyed() + ", transfer="
+        return "LibVLC=" + playback + ", failure=" + failure + ", trace=" + playerVlcTrace(screen)
+                + ", windowFocus=" + screen.hasWindowFocus() + ", activityFinishing=" + screen.isFinishing()
+                + ", activityDestroyed=" + screen.isDestroyed() + ", transfer="
                 + (current == null ? "missing" : current.transfer) + ", bytes=" + TorrentJobs.received(current)
                 + ", active=" + TorrentJobs.active(current) + ", offline=" + (current != null && db.isOffline(current))
                 + (current != null && current.transferError != null ? ", transferError=" + current.transferError : "");
