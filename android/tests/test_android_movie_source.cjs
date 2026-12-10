@@ -41,11 +41,24 @@ const fixtures = [
   ]],
 ];
 
-test('Android picks the same exact video as the shipped PC v90 fast-source', () => {
-  for (const [label, files] of fixtures) {
+test('Android keeps the PC v90 choice when a recognized video is present', () => {
+  for (const [label, files] of fixtures.slice(0, 2)) {
     const manifest = {files};
     assert.equal(androidVideo(manifest)?.idx ?? null, pcVideo(manifest)?.idx ?? null, label);
   }
+});
+
+test('Android falls back to actual file candidates when names have no supported video suffix', () => {
+  assert.equal(androidVideo({files:[{idx:3, name:'Feature', len:900}]})?.idx, 3, 'extensionless media');
+  assert.equal(androidVideo({files:[{idx:4, name:'Feature.custom', len:900}]})?.idx, 4, 'unfamiliar extension');
+  assert.equal(androidVideo({files:[{idx:5, name:'Feature.custom', len:1200}, {idx:6, name:'Feature.mp4', len:500}]})?.idx, 6,
+    'keep the existing recognized-video preference when both are present');
+});
+
+test('Android falls back to audio when no named video is present', () => {
+  const [, files] = fixtures[2];
+  assert.equal(pcVideo({files}) ?? null, null, 'PC keeps its video-only default');
+  assert.equal(androidVideo({files})?.idx, 0, 'Android can try the actual audio file');
 });
 
 test('Android uses the PC-selected file through the exact native selection endpoint', () => {

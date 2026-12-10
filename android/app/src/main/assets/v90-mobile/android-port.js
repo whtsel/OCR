@@ -56,17 +56,18 @@
       button('Add TMDB key', openSettings, 'primary'));
   };
 
-  // Match the PC v90 fast-source default: open the largest supported video in the selected release.
+  // Prefer the PC fast-source's largest named video, but don't reject media with unusual names.
   function pcFastVideoV90(manifest) {
     const video = /\.(mkv|mp4|m4v|webm|avi|mov|mpg|mpeg|wmv|ts|m2ts)$/i;
     const sidecar = /\.(txt|nfo|jpg|jpeg|png|webp|gif|bmp|srt|vtt|ass|ssa|sub|idx|sfv|md5|sha1|url|html?|xml|json|torrent|exe|dll|msi|bat|cmd|ps1|scr|zip|rar|7z|iso|img|bin|dmg)$/i;
-    let best = null;
+    let bestVideo = null, bestMedia = null, bestFile = null;
     for (const file of manifest?.files || []) {
-      const name = String(file?.name || '');
-      if (sidecar.test(name) || !video.test(name)) continue;
-      if (!best || Number(file.len || file.length || 0) > Number(best.len || best.length || 0)) best = file;
+      const name = String(file?.name || ''), size = Number(file?.len || file?.length || 0);
+      if (!bestFile || size > Number(bestFile.len || bestFile.length || 0)) bestFile = file;
+      if (!sidecar.test(name) && (!bestMedia || size > Number(bestMedia.len || bestMedia.length || 0))) bestMedia = file;
+      if (video.test(name) && (!bestVideo || size > Number(bestVideo.len || bestVideo.length || 0))) bestVideo = file;
     }
-    return best;
+    return bestVideo || bestMedia || bestFile;
   }
 
   // Bind every chooser to the specific manifest job from the chosen source, not a recent torrent.
