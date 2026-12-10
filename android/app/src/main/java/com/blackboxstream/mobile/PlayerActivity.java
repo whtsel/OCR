@@ -33,6 +33,8 @@ import org.videolan.libvlc.Media;
 import org.videolan.libvlc.util.VLCVideoLayout;
 
 public final class PlayerActivity extends Activity implements PlaybackService.Listener {
+    private static final String TORRENT_INTEGRITY_WARNING =
+            "Experimental: torrent bytes stream as received without piece-hash checks. Corrupt data may glitch or fail.";
     private final Handler main = new Handler(Looper.getMainLooper());
     private LibraryStore store;
     private String mediaId;
@@ -277,7 +279,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         Ui.space(controls, 8); controls.addView(next, new LinearLayout.LayoutParams(0, -2, 1));
         content.addView(controls);
         Ui.gap(content, 8);
-        hint = Ui.text(this, "", 13, Ui.MUTED, null);
+        hint = Ui.text(this, vlcMode ? TORRENT_INTEGRITY_WARNING : "", 13, Ui.MUTED, null);
         content.addView(hint);
         nativeFallback = Ui.action(this, "Try Android fallback", false, v -> tryAndroidFallback());
         nativeFallback.setVisibility(View.GONE);
@@ -343,9 +345,10 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             } else {
                 stageLabel.setText(entry.transfer >= 0 ? "WAITING FOR TORRENT DATA" : "QUEUING TORRENT");
                 stageLabel.setVisibility(View.VISIBLE);
-                hint.setText(entry.transfer >= 0
+                String transferStatus = entry.transfer >= 0
                         ? "Waiting for the torrent worker to connect. Playback starts as soon as bytes begin arriving."
-                        : "Starting the selected torrent transfer…");
+                        : "Starting the selected torrent transfer…";
+                hint.setText(transferStatus + "\n" + TORRENT_INTEGRITY_WARNING);
                 hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
             }
         }
@@ -403,7 +406,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             candidate.setMedia(media);
             media.release();
             stageLabel.setText("OPENING IN LIBVLC");
-            hint.setText("LibVLC · Matroska, HEVC, AC3/EAC3/DTS and embedded subtitles · experimental no-piece-hash stream.");
+            hint.setText("LibVLC · Matroska, HEVC, AC3/EAC3/DTS and embedded subtitles.\n" + TORRENT_INTEGRITY_WARNING);
             hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
             candidate.play();
         } catch (IOException | RuntimeException | LinkageError failed) {
@@ -438,7 +441,8 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         play.setText(!vlcFailure.isEmpty() ? "Retry" : playingNow ? "Pause" : vlcCompleted ? "Replay" : "Play");
         if (!vlcFailure.isEmpty()) {
             stageLabel.setText("LIBVLC NEEDS HELP"); stageLabel.setVisibility(View.VISIBLE);
-            hint.setText(vlcFailure); hint.setTextColor(Ui.RED); hint.setVisibility(View.VISIBLE);
+            hint.setText(vlcFailure + "\n" + TORRENT_INTEGRITY_WARNING);
+            hint.setTextColor(Ui.RED); hint.setVisibility(View.VISIBLE);
             nativeFallback.setVisibility(View.VISIBLE);
         } else if (!opened) {
             stageLabel.setText(entry != null && entry.transfer >= 0 ? "WAITING FOR TORRENT DATA" : "OPENING TORRENT");
@@ -455,7 +459,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
                 vlcCompleted = true;
                 persistVlcPosition(true);
             }
-            hint.setText("Experimental: torrent bytes stream as received without piece-hash checks. Corrupt data may glitch or fail.");
+            hint.setText(TORRENT_INTEGRITY_WARNING);
             hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
         }
     }
@@ -478,7 +482,8 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         stageLabel.setText("OPENING ANDROID FALLBACK"); stageLabel.setVisibility(View.VISIBLE);
         seek.setVisibility(View.VISIBLE); times.setVisibility(View.VISIBLE); controls.setVisibility(View.VISIBLE);
         nativeFallback.setVisibility(View.GONE);
-        hint.setText("Trying Android's built-in decoder. This fallback supports fewer codecs than LibVLC.");
+        hint.setText("Trying Android's built-in decoder. This fallback supports fewer codecs than LibVLC.\n"
+                + TORRENT_INTEGRITY_WARNING);
         hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
         if (engine != null) {
             engine.show(this); engine.observe(this);
