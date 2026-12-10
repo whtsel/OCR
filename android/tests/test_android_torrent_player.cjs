@@ -23,6 +23,9 @@ const smoke = fs.readFileSync(path.resolve(__dirname, '../app/src/androidTest/ja
     'VLCVideoLayout must be attached through LibVLC’s layout-aware API');
   assert.match(player, /:sub-autodetect-file/);
   assert.match(player, /:network-caching=/);
+  assert.match(player, /stage\.setKeepScreenOn\(opened && !vlcCompleted && \(playingNow \|\| !vlcStarted\)\)/,
+    'the foreground screen must stay awake during LibVLC buffering as well as playback');
+  assert.match(player, /candidate\.play\(\);\s*refreshVlcUi\(\);/);
   assert.doesNotMatch(player, /WebView|movieResponse|movie-player\.html/,
     'the torrent movie path must not quietly fall back to HTML5 as its default');
 });

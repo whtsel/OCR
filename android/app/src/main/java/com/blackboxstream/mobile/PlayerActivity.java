@@ -410,6 +410,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
             hint.setText("LibVLC · Matroska, HEVC, AC3/EAC3/DTS and embedded subtitles.\n" + TORRENT_INTEGRITY_WARNING);
             hint.setTextColor(Ui.MUTED); hint.setVisibility(View.VISIBLE);
             candidate.play();
+            refreshVlcUi();
         } catch (IOException | RuntimeException | LinkageError failed) {
             String reason = failed.getMessage() == null
                     ? "LibVLC could not start. Try the Android fallback or check this file."
@@ -430,7 +431,9 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
         boolean picture = opened && vlcStarted && vlcFailure.isEmpty();
         if (vlcLayout != null) vlcLayout.setVisibility(picture ? View.VISIBLE : View.GONE);
         art.setVisibility(picture ? View.GONE : View.VISIBLE);
-        stage.setKeepScreenOn(picture && playingNow);
+        // Keep the display awake while VLC is buffering too; a screen timeout must not
+        // tear down the loopback server before the first torrent pieces can be decoded.
+        stage.setKeepScreenOn(opened && !vlcCompleted && (playingNow || !vlcStarted));
         if (!dragging) {
             left.setText(Ui.clock(position));
             seek.setProgress(duration <= 0 ? 0 : (int) Math.min(1000, position * 1000 / duration));

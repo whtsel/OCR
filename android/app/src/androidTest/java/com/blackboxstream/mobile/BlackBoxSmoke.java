@@ -1430,8 +1430,8 @@ public final class BlackBoxSmoke extends Instrumentation {
             playback = "playing=" + player.isPlaying() + ",time=" + player.getTime() + ",length=" + player.getLength();
         } catch (RuntimeException unavailable) { playback = "player-state-unavailable"; }
         String failure = playerFailure(screen);
-        return "LibVLC=" + playback + ", failure=" + failure + ", activityFinishing=" + screen.isFinishing()
-                + ", activityDestroyed=" + screen.isDestroyed() + ", transfer="
+        return "LibVLC=" + playback + ", failure=" + failure + ", windowFocus=" + screen.hasWindowFocus()
+                + ", activityFinishing=" + screen.isFinishing() + ", activityDestroyed=" + screen.isDestroyed() + ", transfer="
                 + (current == null ? "missing" : current.transfer) + ", bytes=" + TorrentJobs.received(current)
                 + ", active=" + TorrentJobs.active(current) + ", offline=" + (current != null && db.isOffline(current))
                 + (current != null && current.transferError != null ? ", transferError=" + current.transferError : "");
