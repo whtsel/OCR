@@ -17,6 +17,8 @@ const smoke = fs.readFileSync(path.resolve(__dirname, '../app/src/androidTest/ja
   assert.match(gradle, /org\.videolan\.android:libvlc-all:3\.6\.5/);
   assert.match(player, /new LibVLC\(/);
   assert.match(player, /TorrentStreamServer\.start\(/);
+  assert.match(player, /candidate\.attachViews\(vlcLayout, null, true, false\)/,
+    'VLCVideoLayout must be attached through LibVLC’s layout-aware API');
   assert.match(player, /:sub-autodetect-file/);
   assert.match(player, /:network-caching=/);
   assert.doesNotMatch(player, /WebView|movieResponse|movie-player\.html/,

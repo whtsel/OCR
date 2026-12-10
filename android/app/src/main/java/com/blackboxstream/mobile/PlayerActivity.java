@@ -393,8 +393,7 @@ public final class PlayerActivity extends Activity implements PlaybackService.Li
                 }
                 main.post(() -> { if (vlcMode) refreshVlcUi(); });
             });
-            candidate.getVLCVout().setVideoView(vlcLayout);
-            candidate.getVLCVout().attachViews();
+            candidate.attachViews(vlcLayout, null, true, false);
             Media media = new Media(vlc, Uri.parse(streamServer.url()));
             media.setHWDecoderEnabled(true, false);
             media.addOption(":network-caching=1500");
