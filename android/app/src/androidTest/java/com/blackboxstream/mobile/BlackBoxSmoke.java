@@ -1446,7 +1446,8 @@ public final class BlackBoxSmoke extends Instrumentation {
                 if (current.transferError != null) throw new AssertionError("Torrent transfer failed: " + current.transferError);
                 String failure = playerFailure(screen);
                 if (!failure.isEmpty()) throw new AssertionError("LibVLC reported a playback failure: " + failure);
-                if (db.isOffline(current)) throw new AssertionError("Torrent completed before progressive playback started.");
+                if (db.isOffline(current)) throw new AssertionError("Torrent completed before progressive playback started ("
+                        + torrentPlaybackState(screen, db, current) + ").");
                 return vlcProgressing(screen, minimumLength, minimumPosition);
             })) { assertPass(label, true); return; }
             SystemClock.sleep(100);
