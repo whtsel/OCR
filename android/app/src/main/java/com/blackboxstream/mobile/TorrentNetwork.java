@@ -58,7 +58,8 @@ final class TorrentNetwork {
     private static final int MAX_PARALLEL_TRACKERS = 6;
     private static final int MAX_PEER_CHECKS = 8;
     private static final int MAX_WARM_PEERS = 3;
-    private static final int MAX_METADATA_PEER_ATTEMPTS = 8;
+    private static final int MAX_METADATA_PEER_ATTEMPTS = 16;
+    private static final int MAX_PARALLEL_METADATA_PEERS = 4;
     private static final int PREFETCH_IO_MS = 1500;
     private static final Map<String, PeerSnapshot> WARM_PEERS = new LinkedHashMap<String, PeerSnapshot>(32, .75f, true);
 
@@ -192,17 +193,52 @@ final class TorrentNetwork {
 
     private TorrentMeta tryMetadataPeers(TorrentMeta.Magnet request, List<InetSocketAddress> peers,
                                          Set<InetSocketAddress> tried, long until) throws IOException {
+        List<InetSocketAddress> candidates = new ArrayList<>();
         for (InetSocketAddress address : peers) {
             if (tried.contains(address)) continue;
             if (tried.size() >= MAX_METADATA_PEER_ATTEMPTS) break;
             tried.add(address);
-            check(until);
-            progress.accept("Requesting the verified manifest from a discovered peer…");
-            try (Peer peer = new Peer(address, request.hash)) {
-                TorrentMeta meta = TorrentMeta.fromMagnet(request, peer.metadata(until));
-                rememberPeers(request.hash, Collections.singletonList(address));
-                return meta;
-            } catch (IOException unavailable) { check(until); }
+            candidates.add(address);
+        }
+        if (candidates.isEmpty()) return null;
+        check(until);
+        progress.accept("Requesting the verified manifest from " + candidates.size()
+                + (candidates.size() == 1 ? " discovered peer" : " discovered peers") + " in parallel…");
+
+        int workers = Math.min(MAX_PARALLEL_METADATA_PEERS, candidates.size());
+        ExecutorService metadataPeers = Executors.newFixedThreadPool(workers);
+        CompletionService<MetadataFromPeer> completed = new ExecutorCompletionService<>(metadataPeers);
+        List<Future<MetadataFromPeer>> futures = new ArrayList<>();
+        try {
+            for (InetSocketAddress address : candidates) {
+                futures.add(completed.submit(() -> {
+                    try (Peer peer = new Peer(address, request.hash)) {
+                        return new MetadataFromPeer(address, TorrentMeta.fromMagnet(request, peer.metadata(until)));
+                    }
+                }));
+            }
+            int pending = futures.size();
+            while (pending > 0) {
+                check(until);
+                long remaining = until - System.nanoTime();
+                if (remaining <= 0) break;
+                Future<MetadataFromPeer> result = completed.poll(remaining, TimeUnit.NANOSECONDS);
+                if (result == null) break;
+                pending--;
+                try {
+                    MetadataFromPeer supplied = result.get();
+                    rememberPeers(request.hash, Collections.singletonList(supplied.address));
+                    return supplied.meta;
+                } catch (ExecutionException unavailable) {
+                    // A peer without valid matching BEP 9 metadata cannot block its siblings.
+                }
+            }
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Torrent metadata lookup was interrupted.", interrupted);
+        } finally {
+            for (Future<MetadataFromPeer> future : futures) future.cancel(true);
+            metadataPeers.shutdownNow();
         }
         return null;
     }
@@ -528,6 +564,12 @@ final class TorrentNetwork {
             if (compare != 0) return compare;
         }
         return 0;
+    }
+
+    private static final class MetadataFromPeer {
+        final InetSocketAddress address;
+        final TorrentMeta meta;
+        MetadataFromPeer(InetSocketAddress address, TorrentMeta meta) { this.address = address; this.meta = meta; }
     }
 
     private static final class DhtNode {

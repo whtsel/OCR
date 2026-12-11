@@ -242,6 +242,26 @@ public final class HostChecks {
         } finally { target.delete(); }
     }
 
+    private static Thread startPeerWithoutMetadata(ServerSocket listener, byte[] hash, AtomicReference<Throwable> failure, int index) {
+        return new Thread(() -> {
+            byte[] bittorrent = "BitTorrent protocol".getBytes(StandardCharsets.US_ASCII);
+            try (ServerSocket server = listener; Socket socket = server.accept()) {
+                socket.setSoTimeout(5000);
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                int protocolSize = in.readUnsignedByte();
+                byte[] protocol = new byte[protocolSize]; in.readFully(protocol);
+                byte[] reserved = new byte[8]; in.readFully(reserved);
+                byte[] requestedHash = new byte[20]; in.readFully(requestedHash);
+                byte[] clientId = new byte[20]; in.readFully(clientId);
+                if (protocolSize != bittorrent.length || !Arrays.equals(protocol, bittorrent) || !Arrays.equals(requestedHash, hash))
+                    throw new IOException("Peer asked for the wrong torrent.");
+                // A valid BitTorrent handshake, but no BEP 10 extension support.
+                out.writeByte(bittorrent.length); out.write(bittorrent); out.write(new byte[8]); out.write(hash); out.write(new byte[20]); out.flush();
+            } catch (Throwable failed) { failure.compareAndSet(null, failed); }
+        }, "blackbox-no-metadata-peer-" + index);
+    }
+
     private static void metadataPeer() throws Exception {
         byte[] media = "test".getBytes(StandardCharsets.US_ASCII);
         Map<String,Object> info = new HashMap<>();
@@ -253,6 +273,8 @@ public final class HostChecks {
         byte[] hash = TorrentMeta.sha1(exactInfo);
         ArrayList<String> phases = new ArrayList<>();
         AtomicReference<Throwable> peerFailure = new AtomicReference<>();
+        ArrayList<ServerSocket> noMetadataListeners = new ArrayList<>();
+        ArrayList<Thread> noMetadataPeers = new ArrayList<>();
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             listener.setSoTimeout(5000);
             Thread peer = new Thread(() -> {
@@ -297,17 +319,34 @@ public final class HostChecks {
                     out.writeByte(20); out.writeByte(localMetadataId); out.write(encodedHeader); out.write(exactInfo); out.flush();
                 } catch (Throwable failed) { peerFailure.set(failed); }
             }, "blackbox-bep9-fixture");
+
+            StringBuilder magnet = new StringBuilder("magnet:?xt=urn:btih:").append(TorrentMeta.hex(hash));
+            for (int i = 0; i < 8; i++) {
+                ServerSocket unavailable = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+                unavailable.setSoTimeout(5000);
+                noMetadataListeners.add(unavailable);
+                Thread noMetadataPeer = startPeerWithoutMetadata(unavailable, hash, peerFailure, i);
+                noMetadataPeers.add(noMetadataPeer);
+                noMetadataPeer.start();
+                magnet.append("&x.pe=127.0.0.1%3A").append(unavailable.getLocalPort());
+            }
+            magnet.append("&x.pe=127.0.0.1%3A").append(listener.getLocalPort());
             peer.start();
-            String magnet = "magnet:?xt=urn:btih:" + TorrentMeta.hex(hash) + "&x.pe=127.0.0.1%3A" + listener.getLocalPort();
             TorrentMeta resolved = new TorrentNetwork(() -> false, Collections.emptyList(), phases::add)
-                    .resolve(TorrentMeta.magnet(magnet));
+                    .resolve(TorrentMeta.magnet(magnet.toString()));
             peer.join(5000);
             if (peer.isAlive()) throw new AssertionError("BEP 9 peer fixture did not finish.");
+            for (Thread noMetadataPeer : noMetadataPeers) {
+                noMetadataPeer.join(5000);
+                if (noMetadataPeer.isAlive()) throw new AssertionError("A non-metadata peer fixture did not finish.");
+            }
             if (peerFailure.get() != null) throw new AssertionError("BEP 9 peer fixture failed.", peerFailure.get());
-            check("magnet lookup retrieves and verifies BEP 9 metadata from a peer", Arrays.equals(exactInfo, resolved.info)
-                    && resolved.items.size() == 1 && resolved.items.get(0).streamable());
-            check("magnet lookup reports active peer-resolution progress", phases.stream().anyMatch(s -> s.contains("peer hints"))
-                    && phases.stream().anyMatch(s -> s.contains("verified manifest")));
+            check("magnet lookup retrieves and verifies BEP 9 metadata after eight peers lack extensions",
+                    Arrays.equals(exactInfo, resolved.info) && resolved.items.size() == 1 && resolved.items.get(0).streamable());
+            check("magnet lookup reports its bounded parallel metadata attempt", phases.stream().anyMatch(s -> s.contains("peer hints"))
+                    && phases.stream().anyMatch(s -> s.contains("9 discovered peers in parallel")));
+        } finally {
+            for (ServerSocket unavailable : noMetadataListeners) try { unavailable.close(); } catch (IOException ignored) { }
         }
     }
 
