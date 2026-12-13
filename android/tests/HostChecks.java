@@ -22,6 +22,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -242,6 +243,88 @@ public final class HostChecks {
         } finally { target.delete(); }
     }
 
+    private static Thread startPiecePeer(ServerSocket listener, byte[] hash, byte[] media, CountDownLatch requests,
+                                         AtomicInteger activeRequests, AtomicInteger maxRequests,
+                                         AtomicReference<Throwable> failure) {
+        Thread peer = new Thread(() -> {
+            byte[] bittorrent = "BitTorrent protocol".getBytes(StandardCharsets.US_ASCII);
+            try (ServerSocket server = listener; Socket socket = server.accept()) {
+                socket.setSoTimeout(5000);
+                DataInputStream in = new DataInputStream(socket.getInputStream());
+                DataOutputStream out = new DataOutputStream(socket.getOutputStream());
+                int protocolSize = in.readUnsignedByte();
+                byte[] protocol = new byte[protocolSize]; in.readFully(protocol);
+                byte[] reserved = new byte[8]; in.readFully(reserved);
+                byte[] requestedHash = new byte[20]; in.readFully(requestedHash);
+                byte[] clientId = new byte[20]; in.readFully(clientId);
+                if (protocolSize != bittorrent.length || !Arrays.equals(protocol, bittorrent) || !Arrays.equals(requestedHash, hash))
+                    throw new IOException("Piece peer asked for the wrong torrent.");
+                out.writeByte(bittorrent.length); out.write(bittorrent); out.write(new byte[8]); out.write(hash); out.write(new byte[20]);
+                int pieces = (media.length + 16383) / 16384;
+                byte[] bitfield = new byte[(pieces + 7) / 8];
+                for (int i = 0; i < pieces; i++) bitfield[i / 8] |= (byte) (128 >>> (i % 8));
+                out.writeInt(bitfield.length + 1); out.writeByte(5); out.write(bitfield);
+                out.writeInt(1); out.writeByte(1); out.flush();
+                int piece = -1, begin = -1, length = -1;
+                while (piece < 0) {
+                    int size = in.readInt();
+                    if (size == 0) continue;
+                    if (size < 1 || size > 128 * 1024) throw new IOException("Invalid peer message.");
+                    byte[] message = new byte[size]; in.readFully(message);
+                    if (message[0] == 6) {
+                        if (message.length != 13) throw new IOException("Invalid piece request.");
+                        DataInputStream fields = new DataInputStream(new ByteArrayInputStream(message, 1, 12));
+                        piece = fields.readInt(); begin = fields.readInt(); length = fields.readInt();
+                    }
+                }
+                int current = activeRequests.incrementAndGet();
+                maxRequests.updateAndGet(previous -> Math.max(previous, current));
+                requests.countDown();
+                requests.await(1800, TimeUnit.MILLISECONDS);
+                if (piece < 0 || begin < 0 || length <= 0 || piece * 16384L + begin + length > media.length)
+                    throw new IOException("Piece request was out of bounds.");
+                byte[] block = Arrays.copyOfRange(media, piece * 16384 + begin, piece * 16384 + begin + length);
+                out.writeInt(9 + block.length); out.writeByte(7); out.writeInt(piece); out.writeInt(begin); out.write(block); out.flush();
+                activeRequests.decrementAndGet();
+            } catch (Throwable failed) { failure.compareAndSet(null, failed); }
+        }, "blackbox-parallel-piece-peer");
+        peer.start();
+        return peer;
+    }
+
+    private static void parallelPeerDownload(File directory) throws Exception {
+        byte[] media = new byte[32768];
+        for (int i = 0; i < media.length; i++) media[i] = (byte) (i * 31 + 7);
+        byte[] hashes = new byte[40];
+        for (int i = 0; i < 2; i++) System.arraycopy(TorrentMeta.sha1(Arrays.copyOfRange(media, i * 16384, (i + 1) * 16384)),
+                0, hashes, i * 20, 20);
+        Map<String,Object> info = new HashMap<>();
+        info.put("length", media.length); info.put("name", "parallel.mkv"); info.put("private", 1L);
+        info.put("piece length", 16384); info.put("pieces", hashes);
+        Map<String,Object> root = new HashMap<>(); root.put("info", info);
+        TorrentMeta base = TorrentMeta.read(Bencode.encode(root));
+        File output = new File(directory, "parallel-peer.part");
+        try (ServerSocket first = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"));
+             ServerSocket second = new ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))) {
+            CountDownLatch requests = new CountDownLatch(2);
+            AtomicInteger active = new AtomicInteger(), maximum = new AtomicInteger();
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            Thread left = startPiecePeer(first, base.hash, media, requests, active, maximum, failure);
+            Thread right = startPiecePeer(second, base.hash, media, requests, active, maximum, failure);
+            String magnet = "magnet:?xt=urn:btih:" + TorrentMeta.hex(base.hash)
+                    + "&x.pe=127.0.0.1%3A" + first.getLocalPort() + "&x.pe=127.0.0.1%3A" + second.getLocalPort();
+            TorrentMeta meta = base.withMagnet(TorrentMeta.magnet(magnet));
+            TorrentTransfer.Pieces pieces = new TorrentTransfer.Pieces(output, meta, meta.items.get(0));
+            TorrentTransfer.download(meta, meta.items.get(0), pieces, output,
+                    new TorrentNetwork(() -> false, Collections.emptyList()), () -> false, n -> { });
+            left.join(4000); right.join(4000);
+            if (left.isAlive() || right.isAlive()) throw new AssertionError("Parallel piece peers did not finish.");
+            if (failure.get() != null) throw new AssertionError("Parallel piece fixture failed.", failure.get());
+            check("torrent downloader requests pieces from multiple peers concurrently",
+                    maximum.get() >= 2 && pieces.activePeers() == 0 && Arrays.equals(media, Files.readAllBytes(output.toPath())));
+        } finally { output.delete(); }
+    }
+
     private static Thread startPeerWithoutMetadata(ServerSocket listener, byte[] hash, AtomicReference<Throwable> failure, int index) {
         return new Thread(() -> {
             byte[] bittorrent = "BitTorrent protocol".getBytes(StandardCharsets.US_ASCII);
@@ -397,6 +480,7 @@ public final class HostChecks {
         metadataPeer();
         webSeeds(base, args[3], new File(args[2], "web-seed.part"), video);
         unverifiedTorrentPieces(new File(args[2]));
+        parallelPeerDownload(new File(args[2]));
         AtomicLong total = new AtomicLong();
         OfflineTransfer.Monitor monitor = new OfflineTransfer.Monitor() {
             @Override public boolean stopped() { return false; }

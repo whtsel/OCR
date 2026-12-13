@@ -65,6 +65,7 @@ final class TorrentJobs {
     static boolean streaming(MediaEntry e) { return received(e) > 0; }
     static boolean active(MediaEntry e) { return e != null && e.transfer >= 0 && STREAMS.containsKey(e.transfer); }
     static long received(MediaEntry e) { TorrentTransfer.Pieces p = e == null ? null : STREAMS.get(e.transfer); return p == null ? 0 : p.received(); }
+    static int activePeers(MediaEntry e) { TorrentTransfer.Pieces p = e == null ? null : STREAMS.get(e.transfer); return p == null ? 0 : p.activePeers(); }
     static TorrentMeta.Item selectedFile(Context context, MediaEntry e) throws IOException {
         String[] fields = e == null ? new String[0] : e.source.split(":");
         if (fields.length != 3 || !fields[1].matches("[0-9a-f]{40}") || !fields[2].matches("[0-9]{1,4}"))

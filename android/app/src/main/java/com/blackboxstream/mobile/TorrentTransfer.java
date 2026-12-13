@@ -7,10 +7,17 @@ import java.net.InetSocketAddress;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 /** Experimental unverified streaming: received piece bytes become readable immediately; seeks reprioritize missing pieces. */
 final class TorrentTransfer {
     interface Progress { void update(long received); }
+
+    private static final int MAX_PARALLEL_PEERS = 3;
 
     static final class Pieces {
         private final File file;
@@ -18,7 +25,9 @@ final class TorrentTransfer {
         private final TorrentMeta.Item item;
         private final int first, last;
         private final BitSet available = new BitSet();
+        private final BitSet inFlight = new BitSet();
         private int urgent = -1;
+        private int activePeers;
         private long received;
         private boolean abandoned;
 
@@ -34,16 +43,53 @@ final class TorrentTransfer {
             return p > last ? -1 : p;
         }
 
+        synchronized int claim() {
+            while (!abandoned) {
+                if (urgent >= first && urgent <= last && !available.get(urgent) && !inFlight.get(urgent)) {
+                    int piece = urgent;
+                    urgent = -1;
+                    inFlight.set(piece);
+                    return piece;
+                }
+                int piece = available.nextClearBit(first);
+                while (piece <= last && inFlight.get(piece)) piece = available.nextClearBit(piece + 1);
+                if (piece <= last) {
+                    inFlight.set(piece);
+                    return piece;
+                }
+                if (available.nextClearBit(first) > last || inFlight.isEmpty()) return -1;
+                try { wait(500); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    return -1;
+                }
+            }
+            return -1;
+        }
+
+        synchronized void release(int piece) {
+            inFlight.clear(piece);
+            notifyAll();
+        }
+
+        synchronized boolean complete() { return available.nextClearBit(first) > last; }
+        synchronized void peerConnected() { activePeers++; }
+        synchronized void peerDisconnected() { if (activePeers > 0) activePeers--; }
+        synchronized int activePeers() { return activePeers; }
+
         void accept(RandomAccessFile output, int piece, byte[] bytes) throws IOException {
             long pieceStart = (long) piece * meta.pieceLength;
             long start = Math.max(pieceStart, item.offset), end = Math.min(pieceStart + bytes.length, item.offset + item.length);
             int n = (int) (end - start);
             if (n <= 0) throw new IOException("Unexpected piece outside the selected media file");
-            output.seek(start - item.offset);
-            output.write(bytes, (int) (start - pieceStart), n);
+            synchronized (output) {
+                output.seek(start - item.offset);
+                output.write(bytes, (int) (start - pieceStart), n);
+            }
             synchronized (this) {
                 // No SHA-1 comparison here: the experimental player intentionally accepts received bytes as-is.
                 if (!available.get(piece)) { available.set(piece); received += n; }
+                inFlight.clear(piece);
                 notifyAll();
             }
         }
@@ -131,24 +177,58 @@ final class TorrentTransfer {
 
     private static boolean consume(TorrentMeta meta, Pieces pieces, RandomAccessFile out, TorrentNetwork network,
                                    TorrentNetwork.Stop stop, Progress progress, List<InetSocketAddress> peers) throws IOException {
-        for (InetSocketAddress address : peers) {
+        for (int first = 0; first < peers.size(); first += MAX_PARALLEL_PEERS) {
             if (stop.stopped()) throw new IOException("Torrent cancelled.");
-            TorrentNetwork.Peer peer;
-            try { peer = network.open(address, meta); }
-            catch (IOException unavailable) { continue; }
-            try (TorrentNetwork.Peer open = peer) {
-                for (int wanted; (wanted = pieces.wanted()) != -1; ) {
-                    if (stop.stopped()) throw new IOException("Torrent cancelled.");
-                    byte[] received;
-                    try { received = open.piece(wanted, meta); }
-                    catch (IOException badPeer) { break; }
-                    // A write/sync failure is local, not something retrying a different peer can fix.
-                    pieces.accept(out, wanted, received);
-                    progress.update(pieces.received());
+            int count = Math.min(MAX_PARALLEL_PEERS, peers.size() - first);
+            ExecutorService workers = Executors.newFixedThreadPool(count);
+            List<Future<?>> futures = new ArrayList<>();
+            try {
+                for (int i = first; i < first + count; i++) {
+                    InetSocketAddress address = peers.get(i);
+                    futures.add(workers.submit(() -> consumePeer(meta, pieces, out, network, stop, progress, address)));
                 }
-                if (pieces.wanted() == -1) { out.getFD().sync(); return true; }
+                for (Future<?> future : futures) {
+                    try { future.get(); }
+                    catch (ExecutionException failed) {
+                        Throwable cause = failed.getCause();
+                        if (cause instanceof IOException) throw (IOException) cause;
+                        throw new IOException("Torrent peer transfer failed.", cause);
+                    }
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Torrent peer transfer was interrupted.", interrupted);
+            } finally {
+                for (Future<?> future : futures) future.cancel(true);
+                workers.shutdownNow();
+                try { workers.awaitTermination(4, TimeUnit.SECONDS); }
+                catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
             }
+            if (pieces.complete()) { out.getFD().sync(); return true; }
         }
-        return pieces.wanted() == -1;
+        if (pieces.complete()) { out.getFD().sync(); return true; }
+        return false;
+    }
+
+    private static void consumePeer(TorrentMeta meta, Pieces pieces, RandomAccessFile out, TorrentNetwork network,
+                                    TorrentNetwork.Stop stop, Progress progress, InetSocketAddress address) throws IOException {
+        if (stop.stopped()) throw new IOException("Torrent cancelled.");
+        TorrentNetwork.Peer peer;
+        try { peer = network.open(address, meta); }
+        catch (IOException unavailable) { return; }
+        pieces.peerConnected();
+        try (TorrentNetwork.Peer open = peer) {
+            for (;;) {
+                if (stop.stopped()) throw new IOException("Torrent cancelled.");
+                int wanted = pieces.claim();
+                if (wanted < 0) return;
+                byte[] received;
+                try { received = open.piece(wanted, meta); }
+                catch (IOException badPeer) { pieces.release(wanted); return; }
+                try { pieces.accept(out, wanted, received); }
+                catch (IOException localFailure) { pieces.release(wanted); throw localFailure; }
+                progress.update(pieces.received());
+            }
+        } finally { pieces.peerDisconnected(); }
     }
 }

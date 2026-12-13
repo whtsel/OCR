@@ -49,6 +49,7 @@ final class TorrentNetwork {
     private static final byte[] PROTOCOL = "BitTorrent protocol".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] PREFIX = "-BB0200-".getBytes(StandardCharsets.US_ASCII);
     private static final int BLOCK = 16 * 1024;
+    private static final int MAX_IN_FLIGHT_BLOCKS = 32;
     private static final int TRACKER_LIMIT = 256 * 1024;
     private static final int MAX_PEERS = 60;
     private static final int MAX_CACHED_TORRENTS = 256;
@@ -654,7 +655,7 @@ final class TorrentNetwork {
             BitSet got = new BitSet(blocks);
             while (received < blocks) {
                 if (choked) throw new IOException("Peer stopped sending pieces");
-                while (sent < blocks && sent - received < 8) {
+                while (sent < blocks && sent - received < MAX_IN_FLIGHT_BLOCKS) {
                     int start = sent++ * BLOCK;
                     out.writeInt(13); out.writeByte(6); out.writeInt(index); out.writeInt(start); out.writeInt(Math.min(BLOCK, size - start));
                 }

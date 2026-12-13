@@ -1505,6 +1505,34 @@ public final class BlackBoxSmoke extends Instrumentation {
         assertPass(label + " (" + state + ")", false);
     }
 
+    private void verifyImmersiveFullscreen(Activity screen) throws Exception {
+        assertPass("player exposes a real fullscreen toggle", ui(() -> {
+            TextView button = find(screen.getWindow().getDecorView(), "Full");
+            return button != null && button.performClick();
+        }));
+        try {
+            await("immersive fullscreen hides Android system bars", 4000, () -> ui(() -> {
+                android.view.WindowInsets insets = screen.getWindow().getDecorView().getRootWindowInsets();
+                return insets != null && !insets.isVisible(android.view.WindowInsets.Type.systemBars());
+            }));
+            assertPass("fullscreen retains playback controls and an exit button", ui(() -> {
+                View exit = find(screen.getWindow().getDecorView(), "Exit fullscreen");
+                TextView more = find(screen.getWindow().getDecorView(), "More");
+                return exit != null && exit.getVisibility() == View.VISIBLE && more != null && more.getVisibility() == View.VISIBLE;
+            }));
+        } finally {
+            ui(() -> {
+                TextView exit = find(screen.getWindow().getDecorView(), "Exit fullscreen");
+                if (exit != null && exit.getVisibility() == View.VISIBLE) exit.performClick();
+                return null;
+            });
+        }
+        await("fullscreen exit restores Android system bars", 4000, () -> ui(() -> {
+            android.view.WindowInsets insets = screen.getWindow().getDecorView().getRootWindowInsets();
+            return insets != null && insets.isVisible(android.view.WindowInsets.Type.systemBars());
+        }));
+    }
+
     private static View findContaining(View view, String text) {
         if (view instanceof TextView && ((TextView) view).getText().toString().contains(text)) return view;
         if (view instanceof ViewGroup) {
@@ -1644,6 +1672,7 @@ public final class BlackBoxSmoke extends Instrumentation {
             awaitTorrentPlayerAttached("LibVLC attaches before the queued torrent copy completes", movieScreen, db, entry, 5000);
             awaitTorrentPlayback("LibVLC streams torrent bytes before the offline copy is complete",
                     movieScreen, db, entry, 55000, 13500, 500);
+            verifyImmersiveFullscreen(movieScreen);
             assertPass("LibVLC failure fallback is available without replacing the broad-codec default", ui(() -> {
                 TextView fallback = find(movieScreen.getWindow().getDecorView(), "Try Android fallback");
                 return fallback != null && fallback.getVisibility() == View.GONE;

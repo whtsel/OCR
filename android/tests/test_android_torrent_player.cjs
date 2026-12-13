@@ -57,6 +57,31 @@ test('LibVLC starts as soon as the torrent is queued and waits for its live read
   assert.match(streamServer, /bytesServed\.addAndGet\(count\)/);
 });
 
+test('the torrent player exposes immersive fullscreen and LibVLC playback adjustments', () => {
+  assert.match(player, /bars\.hide\(android\.view\.WindowInsets\.Type\.systemBars\(\)\)/);
+  assert.match(player, /SYSTEM_UI_FLAG_IMMERSIVE_STICKY/);
+  assert.match(player, /fullScreenOverlay = Ui\.action\(this, "Exit fullscreen"/);
+  assert.match(player, /stage\.setLayoutParams\(fullScreen \|\| landscape/);
+  assert.match(player, /PLAYBACK_RATE_LABELS = \{"0\.5×", "0\.75×", "1× Normal", "1\.25×", "1\.5×", "2×"\}/);
+  assert.match(player, /getAudioTracks\(\)/);
+  assert.match(player, /getSpuTracks\(\)/);
+  assert.match(player, /setAspectRatio\(aspectRatio\(which\)\)/);
+  assert.match(player, /torrentTransferStatus\(\)/,
+    'the player reports observed torrent receive rate and active peer connections instead of percent alone');
+});
+
+test('torrent downloads pipeline blocks and consume available peers concurrently', () => {
+  assert.match(network, /MAX_IN_FLIGHT_BLOCKS\s*=\s*32/);
+  assert.match(network, /sent - received < MAX_IN_FLIGHT_BLOCKS/);
+  assert.match(transfer, /MAX_PARALLEL_PEERS\s*=\s*3/);
+  assert.match(transfer, /pieces\.claim\(\)/);
+  assert.match(transfer, /pieces\.release\(wanted\)/);
+  assert.match(transfer, /synchronized \(output\)/,
+    'concurrent peer writers serialize RandomAccessFile seeks and writes');
+  const host = fs.readFileSync(path.join(__dirname, 'HostChecks.java'), 'utf8');
+  assert.match(host, /torrent downloader requests pieces from multiple peers concurrently/);
+});
+
 test('torrent data is exposed on arrival without piece-hash gates in either transport path', () => {
   assert.match(transfer, /private final BitSet available/);
   assert.match(transfer, /No SHA-1 comparison here/);
