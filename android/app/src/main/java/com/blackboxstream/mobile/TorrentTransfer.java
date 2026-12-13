@@ -185,7 +185,10 @@ final class TorrentTransfer {
             try {
                 for (int i = first; i < first + count; i++) {
                     InetSocketAddress address = peers.get(i);
-                    futures.add(workers.submit(() -> consumePeer(meta, pieces, out, network, stop, progress, address)));
+                    futures.add(workers.submit(() -> {
+                        consumePeer(meta, pieces, out, network, stop, progress, address);
+                        return null;
+                    }));
                 }
                 for (Future<?> future : futures) {
                     try { future.get(); }
