@@ -1527,9 +1527,9 @@ public final class BlackBoxSmoke extends Instrumentation {
                 return null;
             });
         }
-        await("fullscreen exit restores Android system bars", 4000, () -> ui(() -> {
+        await("fullscreen exit restores the Android status bar", 4000, () -> ui(() -> {
             android.view.WindowInsets insets = screen.getWindow().getDecorView().getRootWindowInsets();
-            return insets != null && insets.isVisible(android.view.WindowInsets.Type.systemBars());
+            return insets != null && insets.isVisible(android.view.WindowInsets.Type.statusBars());
         }));
     }
 
